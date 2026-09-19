@@ -9,6 +9,7 @@ from restock.agent.evaluate import evaluate, format_report
 from restock.agent.model import Student
 from restock.agent.policies import AlwaysRead, Efficiency, MemorisedOnly, Selective
 from restock.agent.sft import write_always_read_sft, write_sft
+from restock.agent.tokens import REGEX, counter
 from restock.saleor.client import SaleorClient
 from restock.saleor.runtime import Runtime, api_url
 from restock.schema.diff import diff_schemas
@@ -42,6 +43,11 @@ def add_commands(commands: argparse._SubParsersAction) -> None:
     eval_cmd.add_argument("--model", default="student", help="served model name")
     eval_cmd.add_argument("--data", type=Path, default=Path("data"), help="runtime directory")
     eval_cmd.add_argument("--limit", type=int, default=None, help="evaluate at most N tasks")
+    eval_cmd.add_argument(
+        "--tokenizer",
+        default="Qwen/Qwen3-8B",
+        help=f"tokenizer that counts what was read: a model id, a path, or {REGEX!r}",
+    )
     eval_cmd.set_defaults(run=_eval)
 
     sft = commands.add_parser("sft", help="write supervised chat examples for a baseline")
@@ -90,6 +96,7 @@ def _eval(args: argparse.Namespace) -> int:
             trained_on=args.trained_on,
             changes=changes,
             signal_version=version,
+            counter=counter(args.tokenizer),
             log=lambda message: print(message, flush=True),
         )
     finally:

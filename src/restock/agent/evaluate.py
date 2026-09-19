@@ -15,6 +15,7 @@ from restock.agent.episode import (
 )
 from restock.agent.model import Student
 from restock.agent.signal import version_signal
+from restock.agent.tokens import TokenCounter, count_tokens
 from restock.agent.tools import SchemaTools
 from restock.reward import RewardConfig
 from restock.saleor.client import SaleorClient
@@ -99,6 +100,7 @@ def evaluate(
     changes: Iterable[Change] = (),
     signal_version: str | None = None,
     config: RewardConfig = DEFAULT_REWARD,
+    counter: TokenCounter = count_tokens,
     log: Log | None = None,
 ) -> EvalReport:
     """Score ``tasks`` on ``release``. Unscored later-statuses are skipped.
@@ -112,7 +114,7 @@ def evaluate(
         expected = expected_answer(task, release)
         if expected is None:
             continue
-        tools = SchemaTools(schema, signal)
+        tools = SchemaTools(schema, signal, count_tokens=counter)
         result = run_episode(
             policy, student, tools, client, task.question, Reference(expected), config=config
         )
