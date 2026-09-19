@@ -126,10 +126,10 @@ tools = SchemaTools(
     new,
     version_signal("3.23.0", trained_on="3.20.0", changes=diff_schemas(old, new)),
 )
-tools.version_signal()           # free
-tools.read_type("Product")       # charged
+tools.version_signal()  # free
+tools.read_type("Product")  # charged
 tools.search_fields("checkout")  # charged
-tools.read_tokens                # into restock.reward.reward
+tools.read_tokens  # into restock.reward.reward
 ```
 
 ## Local Saleor

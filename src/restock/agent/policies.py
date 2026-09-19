@@ -248,9 +248,7 @@ def _hit_parts(line: str) -> tuple[str | None, str | None]:
     return type_name, field_name
 
 
-def _argument_types(
-    tools: SchemaTools, type_name: str, field_name: str | None = None
-) -> list[str]:
+def _argument_types(tools: SchemaTools, type_name: str, field_name: str | None = None) -> list[str]:
     """Input-object and enum names used as arguments on a type (or one field)."""
     type_ = tools.schema.type_map.get(type_name)
     fields = getattr(type_, "fields", None)

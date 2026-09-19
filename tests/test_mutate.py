@@ -171,7 +171,7 @@ def test_rename_query_fields_matches_the_mutated_schema():
     document = parse(SDL)
     schema = build_ast_schema(document)
     mutations = [Rename("Product", "name", "nameValue")]
-    renamed = rename_query_fields("{ product(id: \"1\") { name } }", schema, mutations)
+    renamed = rename_query_fields('{ product(id: "1") { name } }', schema, mutations)
     assert "nameValue" in renamed
     mutated = build_ast_schema(apply_mutations(document, mutations))
     assert "name" in rewrite_query(renamed, mutated, mutations)

@@ -89,9 +89,7 @@ def port(
         # First attempt is cheap; thinking is reserved for a second try.
         for temperature, thinking in ATTEMPTS:
             try:
-                completion = teacher.complete(
-                    prompt, temperature=temperature, thinking=thinking
-                )
+                completion = teacher.complete(prompt, temperature=temperature, thinking=thinking)
             except TeacherError as error:
                 log(f"teacher failed: {error}")
                 continue
