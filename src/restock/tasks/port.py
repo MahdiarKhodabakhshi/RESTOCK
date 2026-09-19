@@ -25,7 +25,6 @@ later release in one of four ways:
 from collections import Counter
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from typing import Any
 
 from graphql import (
     GraphQLError,
@@ -36,13 +35,12 @@ from graphql import (
     validate,
 )
 
-from restock.reward import results_match
+from restock.reward import informative, leaf_values, results_match
 from restock.saleor.client import SaleorClient, SaleorError
 from restock.tasks.check import check, run
 from restock.tasks.focus import render_types
 from restock.tasks.task import Later, Task
 from restock.tasks.teacher import Teacher, TeacherError, parse_query, port_prompt
-from restock.tasks.verify import leaf_values
 
 SAME = "same"
 PORTED = "ported"
@@ -51,7 +49,6 @@ GONE = "gone"
 UNRESOLVED = "unresolved"
 
 ATTEMPTS = ((0.0, False), (0.7, True))
-MIN_ANSWER_CHARS = 8
 CHECKPOINT_EVERY = 200
 
 
@@ -120,17 +117,6 @@ def port(
                 if checkpoint is not None:
                     checkpoint()
     return outcomes
-
-
-def informative(answer: Any) -> bool:
-    """Whether an answer is large enough that a wrong query is unlikely to return it.
-
-    The model that ports a query is told to keep the old response keys, so a
-    field it picked wrongly still answers under the right name. Only the values
-    can tell the two apart, and a lone flag or count cannot.
-    """
-    values = {value for value in leaf_values(answer) if value not in ("true", "false")}
-    return sum(len(value) for value in values) >= MIN_ANSWER_CHARS
 
 
 def original_problem(task: Task, schema: GraphQLSchema, client: SaleorClient) -> str | None:

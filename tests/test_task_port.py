@@ -8,7 +8,6 @@ from restock.tasks.port import (
     SAME,
     UNRESOLVED,
     WEAK,
-    informative,
     original_problem,
     port,
 )
@@ -109,16 +108,6 @@ def test_a_match_on_a_small_answer_is_not_a_reference(new_shop_schema, new_shop_
     assert later.status == WEAK
     assert later.answer == answer
     assert outcomes == {WEAK: 1}
-
-
-def test_informative():
-    assert informative({"product": {"variants": [{"sku": "RS-0001-S"}]}})
-    assert informative({"orders": [{"number": "101"}, {"number": "102"}, {"number": "103"}]})
-    assert not informative({"shop": {"automaticFulfillment": True}})
-    assert not informative({"products": {"totalCount": 60}})
-    assert not informative({"a": True, "b": False, "c": None})
-    # Repeating a value adds nothing.
-    assert not informative({"lines": [{"quantity": 2}, {"quantity": 2}, {"quantity": 2}]})
 
 
 def test_progress_is_saved_along_the_way(new_shop_schema, new_shop_client, monkeypatch):

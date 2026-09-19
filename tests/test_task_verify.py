@@ -2,7 +2,7 @@ from conftest import ScriptedTeacher
 
 from restock.tasks.focus import Focus
 from restock.tasks.task import Task
-from restock.tasks.verify import EXACT, FAILED, VALUES, agreement, leaf_values, verify
+from restock.tasks.verify import EXACT, FAILED, VALUES, agreement, verify
 
 
 def task(question: str, query: str, answer, root: str = "shop", **fields) -> Task:
@@ -28,12 +28,6 @@ def test_agreement():
     assert agreement(answer, aliased) == VALUES
     assert agreement(answer, longer) == FAILED
     assert agreement(answer, None) == FAILED
-
-
-def test_leaf_values_ignore_keys_shape_and_nulls():
-    assert leaf_values({"a": {"b": [1, "x", None]}, "c": True}) == ['"x"', "1", "true"]
-    assert leaf_values({"a": 1}) != leaf_values({"a": "1"})
-    assert leaf_values(None) == []
 
 
 def test_verify_marks_how_the_second_query_agrees(shop_schema, shop_client):

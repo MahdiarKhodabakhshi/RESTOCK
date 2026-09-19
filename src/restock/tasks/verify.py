@@ -7,7 +7,6 @@ verified when that second query returns the answer of the first: the request
 then determines the answer for someone who can read the schema.
 """
 
-import json
 from collections import Counter
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -15,7 +14,7 @@ from typing import Any
 
 from graphql import GraphQLSchema
 
-from restock.reward import results_match
+from restock.reward import leaf_values, results_match
 from restock.saleor.client import SaleorClient
 from restock.tasks.check import check
 from restock.tasks.focus import Focus, render
@@ -92,18 +91,3 @@ def agreement(expected: Any, actual: Any) -> str:
     if leaf_values(expected) == leaf_values(actual):
         return VALUES
     return FAILED
-
-
-def leaf_values(data: Any) -> list[str]:
-    """The values of an answer without their keys and nesting, nulls left out."""
-    found: list[str] = []
-    stack = [data]
-    while stack:
-        value = stack.pop()
-        if isinstance(value, dict):
-            stack.extend(value.values())
-        elif isinstance(value, list):
-            stack.extend(value)
-        elif value is not None:
-            found.append(json.dumps(value))
-    return sorted(found)
