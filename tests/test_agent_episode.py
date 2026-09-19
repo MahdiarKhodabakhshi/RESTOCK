@@ -193,3 +193,16 @@ def test_completion_query_reads_a_query_or_an_abstention():
     assert completion_query({"content": "The field is unavailable, sorry"}) is None
     assert completion_query({"content": ""}) is None
     assert completion_query({}) is None
+
+
+def test_media_urls_do_not_depend_on_the_port_of_the_release():
+    reference = Reference({"product": {"thumbnail": "http://saleor.local/thumbnail/P1/64/"}})
+    served = {"product": {"thumbnail": "http://127.0.0.1:8023/thumbnail/P1/64/"}}
+    student = student_returning('{ product(id: "P1") { thumbnail } }')
+
+    result = run_episode(
+        MemorisedOnly(), student, tools(), saleor_returning(served), "thumbnail of P1", reference
+    )
+
+    assert result.correct
+    assert result.answer == reference.answer

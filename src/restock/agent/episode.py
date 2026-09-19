@@ -8,6 +8,7 @@ from restock.agent.prompt import parse_query
 from restock.agent.tools import SchemaTools
 from restock.reward import Match, RewardConfig, grade, reward
 from restock.saleor.client import SaleorClient
+from restock.tasks.check import stable
 
 DEFAULT_REWARD = RewardConfig()
 
@@ -89,10 +90,12 @@ def run_episode(
     executed = client.execute(answer)
     if not executed.ok:
         return result(answer, error="; ".join(executed.messages) or "execution failed")
+    # References were stored with the address of the local server taken out of URLs.
+    data = stable(executed.data)
     if reference.unavailable:
         # The query runs, so it asks for something else than what was removed.
-        return result(answer, answer=executed.data, error="answered a removed feature")
-    return result(answer, answer=executed.data, match=grade(reference.answer, executed.data))
+        return result(answer, answer=data, error="answered a removed feature")
+    return result(answer, answer=data, match=grade(reference.answer, data))
 
 
 def completion_query(message: dict[str, Any]) -> str | None:
