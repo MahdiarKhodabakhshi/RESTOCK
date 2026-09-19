@@ -1,4 +1,4 @@
-"""One episode: a policy writes a query, the store runs it, the reward scores it."""
+"""One episode: a policy answers a request, the store runs the query, the reward scores it."""
 
 from dataclasses import dataclass
 from typing import Any, Protocol
@@ -6,10 +6,23 @@ from typing import Any, Protocol
 from restock.agent.model import Student
 from restock.agent.prompt import parse_query
 from restock.agent.tools import SchemaTools
-from restock.reward import RewardConfig, results_match, reward
+from restock.reward import Match, RewardConfig, grade, reward
 from restock.saleor.client import SaleorClient
 
 DEFAULT_REWARD = RewardConfig()
+
+UNAVAILABLE = "UNAVAILABLE"
+"""What a policy answers when the API does not offer what the request asks for."""
+
+
+@dataclass(frozen=True)
+class Reference:
+    """What a correct answer to a task is on one release."""
+
+    answer: Any = None
+    """The data a correct query returns."""
+    unavailable: bool = False
+    """The release removed what the request needs; the correct answer is to say so."""
 
 
 class Policy(Protocol):
@@ -18,7 +31,7 @@ class Policy(Protocol):
     name: str
 
     def answer(self, student: Student, tools: SchemaTools, question: str) -> str | None:
-        """Return a query, or ``None`` if the model produced nothing usable."""
+        """Return a query, ``UNAVAILABLE``, or ``None`` if the model produced nothing usable."""
 
 
 @dataclass(frozen=True)
@@ -31,6 +44,9 @@ class EpisodeResult:
     reward: float
     answer: Any = None
     error: str | None = None
+    match: Match = Match.NONE
+    abstained: bool = False
+    """The policy answered ``UNAVAILABLE``."""
 
 
 def run_episode(
@@ -39,62 +55,52 @@ def run_episode(
     tools: SchemaTools,
     client: SaleorClient,
     question: str,
-    expected: Any,
+    reference: Reference,
     *,
     config: RewardConfig = DEFAULT_REWARD,
 ) -> EpisodeResult:
-    """Ask the policy for a query, execute it and score the episode."""
-    try:
-        query = policy.answer(student, tools, question)
-    except Exception as error:  # noqa: BLE001 - episode must record the failure
-        return EpisodeResult(
-            policy=policy.name,
-            question=question,
-            query=None,
-            read_tokens=tools.read_tokens,
-            correct=False,
-            reward=0.0,
-            error=str(error),
-        )
+    """Ask the policy for an answer, execute it and score the episode."""
 
-    if not query:
-        return EpisodeResult(
-            policy=policy.name,
-            question=question,
-            query=None,
-            read_tokens=tools.read_tokens,
-            correct=False,
-            reward=0.0,
-            error="no query",
-        )
-
-    result = client.execute(query)
-    if not result.ok:
+    def result(query: str | None, **fields: Any) -> EpisodeResult:
+        match = fields.get("match", Match.NONE)
+        correct = match is not Match.NONE
         return EpisodeResult(
             policy=policy.name,
             question=question,
             query=query,
             read_tokens=tools.read_tokens,
-            correct=False,
-            reward=0.0,
-            error="; ".join(result.messages) or "execution failed",
+            correct=correct,
+            reward=reward(correct, tools.read_tokens, config),
+            **fields,
         )
 
-    correct = results_match(expected, result.data)
-    return EpisodeResult(
-        policy=policy.name,
-        question=question,
-        query=query,
-        read_tokens=tools.read_tokens,
-        correct=correct,
-        reward=reward(correct, tools.read_tokens, config),
-        answer=result.data,
-    )
+    try:
+        answer = policy.answer(student, tools, question)
+    except Exception as error:  # noqa: BLE001 - episode must record the failure
+        return result(None, error=str(error))
+
+    if answer == UNAVAILABLE:
+        match = Match.EXACT if reference.unavailable else Match.NONE
+        error = None if reference.unavailable else "abstained on an answerable request"
+        return result(None, abstained=True, match=match, error=error)
+    if not answer:
+        return result(None, error="no query")
+
+    executed = client.execute(answer)
+    if not executed.ok:
+        return result(answer, error="; ".join(executed.messages) or "execution failed")
+    if reference.unavailable:
+        # The query runs, so it asks for something else than what was removed.
+        return result(answer, answer=executed.data, error="answered a removed feature")
+    return result(answer, answer=executed.data, match=grade(reference.answer, executed.data))
 
 
 def completion_query(message: dict[str, Any]) -> str | None:
-    """Extract a GraphQL query from an assistant message."""
-    query = parse_query(message.get("content") or "")
+    """Extract the answer from an assistant message: a query or ``UNAVAILABLE``."""
+    content = message.get("content") or ""
+    if content.strip().strip("`.").strip().upper() == UNAVAILABLE:
+        return UNAVAILABLE
+    query = parse_query(content)
     if query is None:
         return None
     stripped = query.lstrip().lower()

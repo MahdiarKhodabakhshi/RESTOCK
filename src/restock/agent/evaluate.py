@@ -6,7 +6,13 @@ from typing import Any
 
 from graphql import GraphQLSchema
 
-from restock.agent.episode import DEFAULT_REWARD, EpisodeResult, Policy, run_episode
+from restock.agent.episode import (
+    DEFAULT_REWARD,
+    EpisodeResult,
+    Policy,
+    Reference,
+    run_episode,
+)
 from restock.agent.model import Student
 from restock.agent.signal import version_signal
 from restock.agent.tools import SchemaTools
@@ -107,7 +113,9 @@ def evaluate(
         if expected is None:
             continue
         tools = SchemaTools(schema, signal)
-        result = run_episode(policy, student, tools, client, task.question, expected, config=config)
+        result = run_episode(
+            policy, student, tools, client, task.question, Reference(expected), config=config
+        )
         bucket = task_bucket(task)
         report.by_bucket.setdefault(bucket, BucketStats()).add(result)
         report.results.append(result)

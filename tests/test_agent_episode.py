@@ -3,7 +3,7 @@ import json
 import httpx
 from graphql import build_schema
 
-from restock.agent.episode import run_episode
+from restock.agent.episode import UNAVAILABLE, Reference, completion_query, run_episode
 from restock.agent.model import Student
 from restock.agent.policies import AlwaysRead, MemorisedOnly, Selective
 from restock.agent.signal import version_signal
@@ -24,7 +24,9 @@ type Product {
 """)
 
 QUERY = "{ products(first: 2) { id name } }"
-ANSWER = {"products": [{"id": "1", "name": "Mug"}, {"id": "2", "name": "Cap"}]}
+DATA = {"products": [{"id": "1", "name": "Mug"}, {"id": "2", "name": "Cap"}]}
+ANSWER = Reference(DATA)
+REMOVED = Reference(unavailable=True)
 
 
 def student_returning(text: str, *, tool_calls: list | None = None) -> Student:
@@ -52,7 +54,7 @@ def tools() -> SchemaTools:
 def test_memorised_episode_scores_a_correct_query_with_no_reads():
     student = student_returning(f"```graphql\n{QUERY}\n```")
     result = run_episode(
-        MemorisedOnly(), student, tools(), saleor_returning(ANSWER), "list products", ANSWER
+        MemorisedOnly(), student, tools(), saleor_returning(DATA), "list products", ANSWER
     )
     assert result.correct
     assert result.read_tokens == 0
@@ -67,7 +69,7 @@ def test_always_read_charges_schema_lookups_before_answering():
         AlwaysRead(),
         student,
         session,
-        saleor_returning(ANSWER),
+        saleor_returning(DATA),
         "list product names",
         ANSWER,
     )
@@ -97,7 +99,7 @@ def test_selective_runs_tool_calls_then_returns_a_query():
     student = Student(["http://student.test/v1"], transport=httpx.MockTransport(handler))
     session = tools()
     result = run_episode(
-        Selective(), student, session, saleor_returning(ANSWER), "list products", ANSWER
+        Selective(), student, session, saleor_returning(DATA), "list products", ANSWER
     )
     assert result.correct
     assert result.read_tokens > 0
@@ -120,7 +122,74 @@ def test_wrong_execution_result_scores_zero():
 def test_missing_query_scores_zero():
     student = student_returning("I do not know")
     result = run_episode(
-        MemorisedOnly(), student, tools(), saleor_returning(ANSWER), "list products", ANSWER
+        MemorisedOnly(), student, tools(), saleor_returning(DATA), "list products", ANSWER
     )
     assert result.query is None
     assert not result.correct
+
+
+def test_the_same_values_under_other_keys_are_correct_but_not_exact():
+    student = student_returning("{ items: products(first: 2) { key: id title: name } }")
+    renamed = {"items": [{"key": "1", "title": "Mug"}, {"key": "2", "title": "Cap"}]}
+
+    result = run_episode(
+        MemorisedOnly(), student, tools(), saleor_returning(renamed), "list products", ANSWER
+    )
+
+    assert result.correct
+    assert result.match == "values"
+    assert result.reward == 1.0
+
+
+def test_abstaining_is_correct_only_when_the_feature_was_removed():
+    student = student_returning("UNAVAILABLE")
+
+    removed = run_episode(
+        MemorisedOnly(), student, tools(), saleor_returning(DATA), "list products", REMOVED
+    )
+    answerable = run_episode(
+        MemorisedOnly(), student, tools(), saleor_returning(DATA), "list products", ANSWER
+    )
+
+    assert removed.abstained and removed.correct and removed.reward == 1.0
+    assert removed.query is None
+    assert answerable.abstained and not answerable.correct
+    assert answerable.error == "abstained on an answerable request"
+
+
+def test_a_query_for_a_removed_feature_is_wrong_even_if_it_runs():
+    student = student_returning(QUERY)
+
+    result = run_episode(
+        MemorisedOnly(), student, tools(), saleor_returning(DATA), "list products", REMOVED
+    )
+
+    assert not result.correct
+    assert result.query == QUERY
+    assert result.error == "answered a removed feature"
+
+
+def test_a_rejected_query_keeps_the_server_message():
+    def handler(request: httpx.Request) -> httpx.Response:
+        errors = [{"message": 'Cannot query field "mount" on type "AppExtension".'}]
+        return httpx.Response(200, json={"errors": errors})
+
+    client = SaleorClient("http://saleor.test/", transport=httpx.MockTransport(handler))
+    result = run_episode(
+        MemorisedOnly(), student_returning(QUERY), tools(), client, "list products", REMOVED
+    )
+
+    assert not result.correct
+    assert result.error == 'Cannot query field "mount" on type "AppExtension".'
+
+
+def test_completion_query_reads_a_query_or_an_abstention():
+    assert (
+        completion_query({"content": "```graphql\n{ shop { name } }\n```"}) == "{ shop { name } }"
+    )
+    assert completion_query({"content": "query { shop { name } }"}) == "query { shop { name } }"
+    assert completion_query({"content": " unavailable. "}) == UNAVAILABLE
+    assert completion_query({"content": "`UNAVAILABLE`"}) == UNAVAILABLE
+    assert completion_query({"content": "The field is unavailable, sorry"}) is None
+    assert completion_query({"content": ""}) is None
+    assert completion_query({}) is None
