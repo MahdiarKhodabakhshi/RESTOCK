@@ -28,7 +28,7 @@ def summary(tasks: list[Task], schema: GraphQLSchema) -> list[str]:
 
     lines.append("")
     lines.append(f"{'split':<8} {'tasks':>6} " + " ".join(f"{name:>10}" for name in KINDS))
-    for split in ("train", "test", None):
+    for split in ("train", "dev", "test", None):
         members = [task for task in tasks if task.split == split]
         if not members:
             continue

@@ -21,6 +21,7 @@ from restock.tasks.task import Task
 from restock.tasks.verify import FAILED
 
 TRAIN = "train"
+DEV = "dev"
 TEST = "test"
 
 
@@ -50,6 +51,36 @@ def assign_splits(
         for index, group in enumerate(stratum):
             for task in group:
                 task.split = TEST if index < test_groups else TRAIN
+
+
+def carve_dev(tasks: list[Task], *, size: int = 500, seed: int = 0) -> None:
+    """Move about ``size`` training tasks to a development split.
+
+    Models are chosen and tuned on the development split so that the test split
+    is looked at once per model. Whole groups move, for the reason they do in
+    ``assign_splits``, and the share of tasks a later release breaks is kept.
+    The test split is not touched.
+    """
+    if any(task.split == DEV for task in tasks):
+        raise ValueError("the tasks already have a development split")
+    train = [task for task in tasks if task.split == TRAIN]
+    if size >= len(train):
+        raise ValueError(f"cannot move {size} of {len(train)} training tasks")
+
+    share = size / len(train)
+    rng = Random(seed)
+    groups = group_tasks(train)
+    for changed in (True, False):
+        stratum = [group for group in groups if any(task.changed for task in group) is changed]
+        rng.shuffle(stratum)
+        wanted = round(share * sum(len(group) for group in stratum))
+        moved = 0
+        for group in stratum:
+            if moved >= wanted:
+                break
+            for task in group:
+                task.split = DEV
+            moved += len(group)
 
 
 def group_tasks(tasks: list[Task]) -> list[list[Task]]:

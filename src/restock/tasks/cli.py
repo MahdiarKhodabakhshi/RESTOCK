@@ -13,7 +13,7 @@ from restock.schema.diff import diff_schemas
 from restock.schema.fetch import fetch_schema, load_schema
 from restock.tasks.generate import Generator, Settings
 from restock.tasks.port import port
-from restock.tasks.split import assign_splits
+from restock.tasks.split import DEV, TEST, TRAIN, assign_splits, carve_dev
 from restock.tasks.stats import summary
 from restock.tasks.task import read_tasks, write_tasks
 from restock.tasks.teacher import Teacher
@@ -107,7 +107,7 @@ def _port(args: argparse.Namespace) -> int:
     path = args.out / TASKS_FILE
     tasks = read_tasks(path)
     # A reference on the later release is only needed where a model is evaluated.
-    chosen = tasks if args.all else [task for task in tasks if task.split == "test"]
+    chosen = tasks if args.all else [task for task in tasks if task.split in args.split]
     outcomes = port(
         chosen,
         schema,
@@ -126,6 +126,10 @@ def _port(args: argparse.Namespace) -> int:
 
 def _split(args: argparse.Namespace) -> int:
     path = args.out / TASKS_FILE
+    frozen = args.out / f"{TEST}.jsonl"
+    if frozen.exists() and not args.force:
+        print(f"{frozen} exists. A new split changes the test set; pass --force to do that.")
+        return 1
     tasks = read_tasks(path)
     assign_splits(
         tasks,
@@ -134,7 +138,19 @@ def _split(args: argparse.Namespace) -> int:
         seed=args.seed,
     )
     write_tasks(path, tasks)
-    for split in ("train", "test"):
+    for split in (TRAIN, TEST):
+        write_tasks(args.out / f"{split}.jsonl", [task for task in tasks if task.split == split])
+    (args.out / f"{DEV}.jsonl").unlink(missing_ok=True)
+    return _stats(args)
+
+
+def _dev(args: argparse.Namespace) -> int:
+    path = args.out / TASKS_FILE
+    tasks = read_tasks(path)
+    carve_dev(tasks, size=args.size, seed=args.seed)
+    write_tasks(path, tasks)
+    # The test file is left as it is on disk, byte for byte.
+    for split in (TRAIN, DEV):
         write_tasks(args.out / f"{split}.jsonl", [task for task in tasks if task.split == split])
     return _stats(args)
 
@@ -183,7 +199,14 @@ def add_commands(commands: argparse._SubParsersAction) -> None:
         "port", help="find the reference query of the test tasks on a later release"
     )
     porting.add_argument("--to", default="3.23", help="later release, which must be running")
-    porting.add_argument("--all", action="store_true", help="settle the training tasks as well")
+    porting.add_argument(
+        "--split",
+        nargs="+",
+        default=[TEST],
+        choices=[TRAIN, DEV, TEST],
+        help="splits whose tasks are settled (default: test)",
+    )
+    porting.add_argument("--all", action="store_true", help="settle every task, split or not")
     with_teacher(porting)
     porting.set_defaults(run=_port)
 
@@ -196,7 +219,15 @@ def add_commands(commands: argparse._SubParsersAction) -> None:
         help="test share of the tasks a later release breaks",
     )
     split.add_argument("--seed", type=int, default=0)
+    split.add_argument("--force", action="store_true", help="replace an existing test set")
     split.set_defaults(run=_split)
+
+    dev = actions.add_parser(
+        "dev", help="move part of the training set to a development set, keeping the test set"
+    )
+    dev.add_argument("--size", type=int, default=500, help="tasks to move, approximately")
+    dev.add_argument("--seed", type=int, default=0)
+    dev.set_defaults(run=_dev)
 
     stats = actions.add_parser("stats", help="summarise the task set")
     stats.set_defaults(run=_stats)

@@ -1,7 +1,17 @@
 from collections import Counter
 
+import pytest
+
 from restock.tasks.focus import Focus
-from restock.tasks.split import TEST, TRAIN, assign_splits, group_tasks, query_shape
+from restock.tasks.split import (
+    DEV,
+    TEST,
+    TRAIN,
+    assign_splits,
+    carve_dev,
+    group_tasks,
+    query_shape,
+)
 from restock.tasks.task import Task
 
 
@@ -106,3 +116,72 @@ def test_the_split_depends_only_on_the_seed():
 
     assert splits(0) == splits(0)
     assert splits(0) != splits(1)
+
+
+def split_tasks(count: int = 400, changed: int = 80) -> list[Task]:
+    tasks = distinct(count) + distinct(changed, start=count, broken=["Product.rating"])
+    assign_splits(tasks, test_share=0.15, changed_test_share=0.5)
+    return tasks
+
+
+def test_a_development_split_comes_out_of_train_only():
+    tasks = split_tasks()
+    test_before = [t.id for t in tasks if t.split == TEST]
+    train_before = {t.id for t in tasks if t.split == TRAIN}
+
+    carve_dev(tasks, size=60)
+
+    dev = [t for t in tasks if t.split == DEV]
+    assert [t.id for t in tasks if t.split == TEST] == test_before
+    assert {t.id for t in dev} < train_before
+    assert {t.id for t in tasks if t.split in (TRAIN, DEV)} == train_before
+    assert 55 <= len(dev) <= 65
+
+
+def test_the_development_split_keeps_the_share_of_changed_tasks():
+    tasks = split_tasks()
+    train = [t for t in tasks if t.split == TRAIN]
+    share = sum(t.changed for t in train) / len(train)
+
+    carve_dev(tasks, size=100)
+
+    dev = [t for t in tasks if t.split == DEV]
+    assert abs(sum(t.changed for t in dev) / len(dev) - share) < 0.03
+
+
+def test_the_development_split_moves_whole_groups():
+    tasks = []
+    for number in range(120):
+        tasks.append(task(2 * number, f'{{ product(slug: "a{number}") {{ field{number} }} }}'))
+        tasks.append(task(2 * number + 1, f'{{ product(slug: "b{number}") {{ field{number} }} }}'))
+    assign_splits(tasks, test_share=0.25)
+
+    carve_dev(tasks, size=40)
+
+    for first, second in zip(tasks[::2], tasks[1::2], strict=True):
+        assert first.split == second.split
+    assert sum(t.split == DEV for t in tasks) == 40
+
+
+def test_the_development_split_depends_only_on_the_seed():
+    def dev(seed: int) -> list[str]:
+        tasks = split_tasks()
+        carve_dev(tasks, size=60, seed=seed)
+        return [t.id for t in tasks if t.split == DEV]
+
+    assert dev(0) == dev(0)
+    assert dev(0) != dev(1)
+
+
+def test_a_second_development_split_is_refused():
+    tasks = split_tasks()
+    carve_dev(tasks, size=60)
+
+    with pytest.raises(ValueError, match="already"):
+        carve_dev(tasks, size=60)
+
+
+def test_the_development_split_has_to_leave_training_tasks():
+    tasks = split_tasks(count=40, changed=0)
+    with pytest.raises(ValueError, match="cannot move"):
+        carve_dev(tasks, size=500)
