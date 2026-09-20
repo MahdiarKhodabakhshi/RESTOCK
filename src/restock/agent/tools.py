@@ -24,6 +24,15 @@ class ToolResult:
     tokens: int
 
 
+@dataclass(frozen=True)
+class ToolCall:
+    """One use of a tool during an episode."""
+
+    tool: str
+    argument: str
+    tokens: int
+
+
 @dataclass
 class SchemaTools:
     """Look up types and search fields on one schema, counting every read."""
@@ -31,6 +40,8 @@ class SchemaTools:
     schema: GraphQLSchema
     signal: VersionSignal
     count_tokens: TokenCounter = field(default=count_tokens, repr=False)
+    calls: list[ToolCall] = field(default_factory=list, init=False, repr=False)
+    """Every charged call of this episode, in order."""
     _read_tokens: int = field(default=0, init=False, repr=False)
     _query_side: frozenset[str] = field(init=False, repr=False)
 
@@ -49,8 +60,8 @@ class SchemaTools:
         """Return the compact SDL for a named type and charge its tokens."""
         type_ = self._named(name)
         if type_ is None:
-            return self._charge(f"Type not found: {name}")
-        return self._charge(render_type(type_))
+            return self._charge(f"Type not found: {name}", "read_type", name)
+        return self._charge(render_type(type_), "read_type", name)
 
     def search_fields(self, query: str, *, limit: int = 40) -> ToolResult:
         """Find query-side fields whose type or field name contains ``query``.
@@ -60,7 +71,7 @@ class SchemaTools:
         """
         needle = query.strip()
         if not needle:
-            return self._charge("No matches.")
+            return self._charge("No matches.", "search_fields", query)
         needle_lower = needle.lower()
         root_hits: list[str] = []
         other_hits: list[str] = []
@@ -80,8 +91,8 @@ class SchemaTools:
                     other_hits.append(line)
         hits = (root_hits + other_hits)[:limit]
         if not hits:
-            return self._charge(f"No fields matching {needle!r}.")
-        return self._charge("\n".join(hits))
+            return self._charge(f"No fields matching {needle!r}.", "search_fields", needle)
+        return self._charge("\n".join(hits), "search_fields", needle)
 
     def read_query_side(self) -> ToolResult:
         """Return compact SDL for every type reachable from ``Query``.
@@ -95,8 +106,8 @@ class SchemaTools:
             if type_ is not None:
                 parts.append(render_type(type_))
         if not parts:
-            return self._charge("No query-side types.")
-        return self._charge("\n\n".join(parts))
+            return self._charge("No query-side types.", "read_query_side")
+        return self._charge("\n\n".join(parts), "read_query_side")
 
     def _named(self, name: str) -> GraphQLNamedType | None:
         type_ = self.schema.type_map.get(name)
@@ -106,9 +117,10 @@ class SchemaTools:
 
     def observe(self, text: str) -> ToolResult:
         """Charge arbitrary tool text (errors, unknown tools)."""
-        return self._charge(text)
+        return self._charge(text, "observe")
 
-    def _charge(self, text: str) -> ToolResult:
+    def _charge(self, text: str, tool: str, argument: str = "") -> ToolResult:
         tokens = self.count_tokens(text)
         self._read_tokens += tokens
+        self.calls.append(ToolCall(tool, argument, tokens))
         return ToolResult(text=text, tokens=tokens)

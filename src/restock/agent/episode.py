@@ -1,11 +1,12 @@
 """One episode: a policy answers a request, the store runs the query, the reward scores it."""
 
+import time
 from dataclasses import dataclass
 from typing import Any, Protocol
 
-from restock.agent.model import Student
+from restock.agent.model import Session, Student
 from restock.agent.prompt import parse_query
-from restock.agent.tools import SchemaTools
+from restock.agent.tools import SchemaTools, ToolCall
 from restock.reward import Match, RewardConfig, grade, reward
 from restock.saleor.client import SaleorClient
 from restock.tasks.check import stable
@@ -31,7 +32,7 @@ class Policy(Protocol):
 
     name: str
 
-    def answer(self, student: Student, tools: SchemaTools, question: str) -> str | None:
+    def answer(self, student: Student | Session, tools: SchemaTools, question: str) -> str | None:
         """Return a query, ``UNAVAILABLE``, or ``None`` if the model produced nothing usable."""
 
 
@@ -48,6 +49,16 @@ class EpisodeResult:
     match: Match = Match.NONE
     abstained: bool = False
     """The policy answered ``UNAVAILABLE``."""
+    turns: int = 0
+    """Calls to the model."""
+    prompt_tokens: int = 0
+    """Tokens sent to the model over all turns, as the server counted them."""
+    completion_tokens: int = 0
+    tool_calls: tuple[ToolCall, ...] = ()
+    seconds: float = 0.0
+    """Wall time of the episode, the store included."""
+    transcript: tuple[dict[str, Any], ...] = ()
+    """The conversation with the model, its last reply included."""
 
 
 def run_episode(
@@ -61,6 +72,8 @@ def run_episode(
     config: RewardConfig = DEFAULT_REWARD,
 ) -> EpisodeResult:
     """Ask the policy for an answer, execute it and score the episode."""
+    started = time.monotonic()
+    session = Session(student)
 
     def result(query: str | None, **fields: Any) -> EpisodeResult:
         match = fields.get("match", Match.NONE)
@@ -72,11 +85,17 @@ def run_episode(
             read_tokens=tools.read_tokens,
             correct=correct,
             reward=reward(correct, tools.read_tokens, config),
+            turns=session.turns,
+            prompt_tokens=session.prompt_tokens,
+            completion_tokens=session.completion_tokens,
+            tool_calls=tuple(tools.calls),
+            seconds=time.monotonic() - started,
+            transcript=tuple(session.transcript()),
             **fields,
         )
 
     try:
-        answer = policy.answer(student, tools, question)
+        answer = policy.answer(session, tools, question)
     except Exception as error:  # noqa: BLE001 - episode must record the failure
         return result(None, error=str(error))
 

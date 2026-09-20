@@ -111,3 +111,24 @@ def test_read_query_side_charges_every_reachable_type():
     assert "type Money" in result.text
     assert "input ProductFilter" in result.text
     assert session.read_tokens == result.tokens > 0
+
+
+def test_every_charged_call_is_kept_in_order():
+    session = tools()
+    session.search_fields("product")
+    session.read_type("Product")
+    session.read_type("Missing")
+    session.version_signal()
+
+    assert [(call.tool, call.argument) for call in session.calls] == [
+        ("search_fields", "product"),
+        ("read_type", "Product"),
+        ("read_type", "Missing"),
+    ]
+    assert sum(call.tokens for call in session.calls) == session.read_tokens
+
+
+def test_the_counter_decides_what_a_read_costs():
+    session = tools(count_tokens=len)
+    result = session.read_type("Money")
+    assert result.tokens == len(result.text) == session.read_tokens

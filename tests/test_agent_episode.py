@@ -35,7 +35,8 @@ def student_returning(text: str, *, tool_calls: list | None = None) -> Student:
         if tool_calls is not None:
             message["tool_calls"] = tool_calls
             message["content"] = ""
-        return httpx.Response(200, json={"choices": [{"message": message}]})
+        usage = {"prompt_tokens": 40, "completion_tokens": 9}
+        return httpx.Response(200, json={"choices": [{"message": message}], "usage": usage})
 
     return Student(["http://student.test/v1"], transport=httpx.MockTransport(handler))
 
@@ -103,6 +104,18 @@ def test_selective_runs_tool_calls_then_returns_a_query():
     )
     assert result.correct
     assert result.read_tokens > 0
+    assert result.turns == 2
+    assert [(call.tool, call.argument) for call in result.tool_calls] == [("read_type", "Product")]
+    assert result.tool_calls[0].tokens == result.read_tokens
+    # The transcript is the whole conversation: request, tool call, tool result, answer.
+    assert [message["role"] for message in result.transcript] == [
+        "system",
+        "user",
+        "assistant",
+        "tool",
+        "assistant",
+    ]
+    assert "type Product" in result.transcript[3]["content"]
 
 
 def test_wrong_execution_result_scores_zero():
@@ -206,3 +219,33 @@ def test_media_urls_do_not_depend_on_the_port_of_the_release():
 
     assert result.correct
     assert result.answer == reference.answer
+
+
+def test_an_episode_keeps_what_the_model_was_sent_and_what_it_cost():
+    student = student_returning(QUERY)
+
+    result = run_episode(
+        MemorisedOnly(), student, tools(), saleor_returning(DATA), "list products", ANSWER
+    )
+
+    assert result.turns == 1
+    assert (result.prompt_tokens, result.completion_tokens) == (40, 9)
+    assert result.tool_calls == ()
+    assert result.seconds >= 0
+    assert [message["role"] for message in result.transcript] == ["system", "user", "assistant"]
+    assert "list products" in result.transcript[1]["content"]
+    assert result.transcript[2]["content"] == QUERY
+
+
+def test_a_failing_model_leaves_an_empty_transcript():
+    transport = httpx.MockTransport(lambda request: httpx.Response(500, text="out of memory"))
+    student = Student(["http://student.test/v1"], transport=transport)
+
+    result = run_episode(
+        MemorisedOnly(), student, tools(), saleor_returning(DATA), "list products", ANSWER
+    )
+
+    assert not result.correct
+    assert "student.test" in result.error
+    assert result.turns == 0
+    assert result.transcript == ()

@@ -4,6 +4,7 @@ import itertools
 import re
 import threading
 from collections.abc import Sequence
+from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
@@ -15,6 +16,16 @@ THINKING = re.compile(r"<think>.*?</think>", re.DOTALL)
 
 class ModelError(RuntimeError):
     """The student server did not return a usable completion."""
+
+
+@dataclass(frozen=True)
+class Exchange:
+    """One call to the model: what was sent, what came back and what it cost."""
+
+    messages: list[dict[str, Any]]
+    reply: dict[str, Any]
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
 
 
 class Student:
@@ -48,15 +59,26 @@ class Student:
         messages: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """Return the assistant message dict from one chat completion."""
+        return self.exchange(prompt, temperature=temperature, tools=tools, messages=messages).reply
+
+    def exchange(
+        self,
+        prompt: str,
+        *,
+        temperature: float | None = None,
+        tools: list[dict[str, Any]] | None = None,
+        messages: list[dict[str, Any]] | None = None,
+    ) -> Exchange:
+        """One chat completion, with the messages sent and the token counts of the server."""
         with self._lock:
             url = next(self._urls)
+        sent = messages or [
+            {"role": "system", "content": SYSTEM},
+            {"role": "user", "content": prompt},
+        ]
         body: dict[str, Any] = {
             "model": self.model,
-            "messages": messages
-            or [
-                {"role": "system", "content": SYSTEM},
-                {"role": "user", "content": prompt},
-            ],
+            "messages": sent,
             "temperature": self.temperature if temperature is None else temperature,
             "max_tokens": self.max_tokens,
             "chat_template_kwargs": {"enable_thinking": False},
@@ -66,12 +88,59 @@ class Student:
         try:
             response = self._http.post(f"{url}/chat/completions", json=body)
             response.raise_for_status()
-            message = response.json()["choices"][0]["message"]
+            payload = response.json()
+            message = payload["choices"][0]["message"]
         except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as error:
             raise ModelError(f"{url}: {error}") from error
         content = message.get("content") or ""
-        message = {**message, "content": THINKING.sub("", content).strip()}
-        return message
+        usage = payload.get("usage") or {}
+        return Exchange(
+            messages=list(sent),
+            reply={**message, "content": THINKING.sub("", content).strip()},
+            prompt_tokens=usage.get("prompt_tokens") or 0,
+            completion_tokens=usage.get("completion_tokens") or 0,
+        )
 
     def close(self) -> None:
         self._http.close()
+
+
+@dataclass
+class Session:
+    """The student as one episode sees it.
+
+    A policy calls ``complete`` as it would on the student. The session keeps
+    every exchange, so an episode can be inspected after it has been scored.
+    """
+
+    student: Student
+    exchanges: list[Exchange] = field(default_factory=list)
+
+    def complete(self, prompt: str, **options: Any) -> dict[str, Any]:
+        exchange = self.student.exchange(prompt, **options)
+        self.exchanges.append(exchange)
+        return exchange.reply
+
+    @property
+    def turns(self) -> int:
+        """Number of times the model was called."""
+        return len(self.exchanges)
+
+    @property
+    def prompt_tokens(self) -> int:
+        return sum(exchange.prompt_tokens for exchange in self.exchanges)
+
+    @property
+    def completion_tokens(self) -> int:
+        return sum(exchange.completion_tokens for exchange in self.exchanges)
+
+    def transcript(self) -> list[dict[str, Any]]:
+        """The conversation as it stood after the last call to the model.
+
+        Each call sends the whole conversation so far, so the last one holds
+        every earlier message.
+        """
+        if not self.exchanges:
+            return []
+        last = self.exchanges[-1]
+        return [*last.messages, last.reply]
