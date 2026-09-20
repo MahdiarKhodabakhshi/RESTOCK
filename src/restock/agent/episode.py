@@ -8,7 +8,7 @@ from restock.agent.model import Session, Student
 from restock.agent.prompt import parse_query
 from restock.agent.tools import SchemaTools, ToolCall
 from restock.reward import Match, RewardConfig, grade, reward
-from restock.saleor.client import SaleorClient
+from restock.saleor.client import SaleorClient, SaleorError
 from restock.tasks.check import stable
 
 DEFAULT_REWARD = RewardConfig()
@@ -106,7 +106,10 @@ def run_episode(
     if not answer:
         return result(None, error="no query")
 
-    executed = client.execute(answer)
+    try:
+        executed = client.execute(answer)
+    except (SaleorError, OSError) as error:
+        return result(answer, error=f"store: {error}")
     if not executed.ok:
         return result(answer, error="; ".join(executed.messages) or "execution failed")
     # References were stored with the address of the local server taken out of URLs.
