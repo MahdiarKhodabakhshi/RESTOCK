@@ -6,7 +6,7 @@ from graphql import build_schema
 
 from restock.agent.episode import UNAVAILABLE, Reference, completion_query, run_episode
 from restock.agent.model import Student
-from restock.agent.policies import AlwaysRead, MemorisedOnly, Selective
+from restock.agent.policies import Agent, AlwaysRead, MemorisedOnly
 from restock.agent.signal import version_signal
 from restock.agent.tools import SchemaTools
 from restock.saleor.client import SaleorClient
@@ -80,7 +80,7 @@ def test_always_read_charges_schema_lookups_before_answering():
     assert result.reward < 1.0
 
 
-def test_selective_runs_tool_calls_then_returns_a_query():
+def test_agent_runs_tool_calls_then_returns_a_query():
     calls = [
         {
             "id": "1",
@@ -100,9 +100,7 @@ def test_selective_runs_tool_calls_then_returns_a_query():
 
     student = Student(["http://student.test/v1"], transport=httpx.MockTransport(handler))
     session = tools()
-    result = run_episode(
-        Selective(), student, session, saleor_returning(DATA), "list products", ANSWER
-    )
+    result = run_episode(Agent(), student, session, saleor_returning(DATA), "list products", ANSWER)
     assert result.correct
     assert result.read_tokens > 0
     assert result.turns == 2
@@ -304,7 +302,7 @@ def test_every_tool_call_is_charged_on_top_of_what_it_returned():
 
         student = Student(["http://student.test/v1"], transport=httpx.MockTransport(handler))
         return run_episode(
-            Selective(), student, tools(), saleor_returning(DATA), "q", ANSWER, config=config
+            Agent(), student, tools(), saleor_returning(DATA), "q", ANSWER, config=config
         )
 
     free = episode(RewardConfig(read_budget=1000, cost_weight=0.5, call_tokens=0))

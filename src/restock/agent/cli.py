@@ -9,7 +9,7 @@ from graphql import build_schema
 from restock.agent.episode import DEFAULT_REWARD
 from restock.agent.evaluate import evaluate
 from restock.agent.model import Student
-from restock.agent.policies import AlwaysRead, Efficiency, MemorisedOnly, Selective
+from restock.agent.policies import Agent, AlwaysRead, MemorisedOnly
 from restock.agent.report import compare, summarise
 from restock.agent.runs import Run, file_hash, read_run, write_run
 from restock.agent.sft import write_always_read_sft, write_sft
@@ -22,10 +22,9 @@ from restock.tasks.cli import served_version
 from restock.tasks.task import read_tasks
 
 POLICIES = {
+    "agent": Agent,
     "always_read": AlwaysRead,
-    "efficiency": Efficiency,
     "memorised": MemorisedOnly,
-    "selective": Selective,
 }
 
 

@@ -42,9 +42,10 @@ recorded episodes. The scripts that train the baselines are under `scripts/`.
 | `restock.schema.diff` | Structured diff of two schema versions, with reachability from `Query` |
 | `restock.schema.mutate` | Simulated versions: rename and remove fields, rewrite queries back to the real schema |
 | `restock.reward` | Episode reward and grading of an answer against the reference |
-| `restock.agent.tools` | Schema-reading tools (`read_type`, `search_fields`) with cumulative token counts |
+| `restock.agent.tools` | Schema tools (`search_fields`, `read_type`, `check`) with cumulative token counts |
 | `restock.agent.signal` | Version signal: release id and query-side breaking changes since training |
-| `restock.agent.policies` | Baselines: always-read, memorised-only, and selective tool use |
+| `restock.agent.policies` | Policies: always-read, memorised-only, and an agent that decides when to use the tools |
+| `restock.agent.world` | The API of an episode: a real release, or a simulated version with renamed and removed fields |
 | `restock.agent.tokens` | Counts what was read with the student's tokenizer |
 | `restock.agent.evaluate` | Runs a policy over a task file, several episodes at once |
 | `restock.agent.runs` | Keeps every episode of a run: conversation, tool calls, answer, score |
@@ -250,10 +251,4 @@ uv run restock sft data/tasks/train.jsonl --out data/sft/always_read_3.20.jsonl 
 # LoRA SFT under Slurm, then serve the merged weights
 sbatch scripts/sft_memorised.sh
 sbatch scripts/serve_model.sh data/models/memorised-3.20/merged memorised 8201
-
-# Efficiency-RL (GRPO) from the memorised weights; Saleor 3.20 must be up
-sbatch scripts/grpo_efficiency.sh
-sbatch scripts/serve_model.sh data/models/efficiency-3.20/merged efficiency 8200
-uv run restock eval data/tasks/test.jsonl --policy efficiency \
-  --release 3.20 --student http://127.0.0.1:8200/v1 --model efficiency
 ```
