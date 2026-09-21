@@ -35,7 +35,7 @@ def reference(task: Task, release: str, *, base: str) -> Reference | None:
     if later.status in ("same", "ported"):
         return Reference(task.answer if later.answer is None else later.answer)
     if later.status == "gone":
-        return Reference(unavailable=True)
+        return Reference(task.answer, unavailable=True)
     return None
 
 

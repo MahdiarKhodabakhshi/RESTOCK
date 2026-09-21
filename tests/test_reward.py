@@ -3,6 +3,7 @@ import pytest
 from restock.reward import (
     Match,
     RewardConfig,
+    cost,
     grade,
     informative,
     leaf_values,
@@ -33,8 +34,15 @@ def test_correct_after_reading_beats_wrong_from_memory():
     assert reward(True, 50_000, CONFIG) > reward(False, 0, CONFIG)
 
 
+def test_cost_adds_a_fee_for_every_tool_call():
+    assert cost(300, 0, CONFIG) == 300
+    assert cost(300, 4, CONFIG) == 380
+    assert cost(0, 2, RewardConfig(call_tokens=0)) == 0
+
+
 @pytest.mark.parametrize(
-    "kwargs", [{"read_budget": 0}, {"cost_weight": 1.0}, {"cost_weight": -0.1}]
+    "kwargs",
+    [{"read_budget": 0}, {"cost_weight": 1.0}, {"cost_weight": -0.1}, {"call_tokens": -1}],
 )
 def test_config_rejects_values_that_break_the_ordering(kwargs):
     with pytest.raises(ValueError):

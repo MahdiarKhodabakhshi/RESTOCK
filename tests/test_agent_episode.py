@@ -1,6 +1,7 @@
 import json
 
 import httpx
+import pytest
 from graphql import build_schema
 
 from restock.agent.episode import UNAVAILABLE, Reference, completion_query, run_episode
@@ -249,3 +250,66 @@ def test_a_failing_model_leaves_an_empty_transcript():
     assert "student.test" in result.error
     assert result.turns == 0
     assert result.transcript == ()
+
+
+def test_another_way_to_removed_data_is_as_good_as_abstaining():
+    # The release dropped the field the task was written with, the store still holds the values.
+    removed = Reference(DATA, unavailable=True)
+
+    found = run_episode(
+        MemorisedOnly(), student_returning(QUERY), tools(), saleor_returning(DATA), "q", removed
+    )
+    abstained = run_episode(
+        MemorisedOnly(),
+        student_returning("UNAVAILABLE"),
+        tools(),
+        saleor_returning(DATA),
+        "q",
+        removed,
+    )
+    other = run_episode(
+        MemorisedOnly(),
+        student_returning(QUERY),
+        tools(),
+        saleor_returning({"products": []}),
+        "q",
+        removed,
+    )
+
+    assert found.correct and not found.abstained
+    assert abstained.correct and abstained.abstained
+    assert not other.correct and other.error == "answered a removed feature"
+
+
+def test_every_tool_call_is_charged_on_top_of_what_it_returned():
+    from restock.reward import RewardConfig
+
+    calls = [
+        {
+            "id": "1",
+            "type": "function",
+            "function": {"name": "read_type", "arguments": json.dumps({"name": "Product"})},
+        }
+    ]
+    replies = [
+        {"role": "assistant", "content": "", "tool_calls": calls},
+        {"role": "assistant", "content": QUERY},
+    ]
+
+    def episode(config: RewardConfig):
+        responses = iter(replies)
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json={"choices": [{"message": next(responses)}]})
+
+        student = Student(["http://student.test/v1"], transport=httpx.MockTransport(handler))
+        return run_episode(
+            Selective(), student, tools(), saleor_returning(DATA), "q", ANSWER, config=config
+        )
+
+    free = episode(RewardConfig(read_budget=1000, cost_weight=0.5, call_tokens=0))
+    charged = episode(RewardConfig(read_budget=1000, cost_weight=0.5, call_tokens=100))
+
+    assert free.read_tokens == charged.read_tokens
+    assert free.reward == 1 - 0.5 * free.read_tokens / 1000
+    assert charged.reward == pytest.approx(free.reward - 0.5 * 100 / 1000)

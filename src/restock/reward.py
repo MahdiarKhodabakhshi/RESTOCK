@@ -15,12 +15,25 @@ class RewardConfig:
     """Tokens of schema read at which the cost stops growing."""
     cost_weight: float = 0.3
     """Share of the reward a correct answer loses when it uses the whole budget."""
+    call_tokens: int = 20
+    """Tokens charged for a tool call on top of what it returned, for the extra round trip."""
 
     def __post_init__(self) -> None:
         if self.read_budget <= 0:
             raise ValueError("read_budget must be positive")
         if not 0 <= self.cost_weight < 1:
             raise ValueError("cost_weight must be in [0, 1)")
+        if self.call_tokens < 0:
+            raise ValueError("call_tokens must not be negative")
+
+
+def cost(read_tokens: int, calls: int, config: RewardConfig = RewardConfig()) -> int:
+    """What an episode is charged for: the tokens its tools returned and a fee per call.
+
+    A tool call is another round trip to the model even when it returns one
+    word, so a policy that asks many small questions is not free.
+    """
+    return read_tokens + calls * config.call_tokens
 
 
 def reward(correct: bool, read_tokens: int, config: RewardConfig = RewardConfig()) -> float:

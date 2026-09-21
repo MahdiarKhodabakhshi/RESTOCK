@@ -7,7 +7,7 @@ from typing import Any, Protocol
 from restock.agent.model import Session, Student
 from restock.agent.prompt import parse_query
 from restock.agent.tools import SchemaTools, ToolCall
-from restock.reward import Match, RewardConfig, grade, reward
+from restock.reward import Match, RewardConfig, cost, grade, reward
 from restock.saleor.client import SaleorClient, SaleorError
 from restock.tasks.check import stable
 
@@ -22,9 +22,9 @@ class Reference:
     """What a correct answer to a task is on one release."""
 
     answer: Any = None
-    """The data a correct query returns."""
+    """The data a correct query returns, if any is known."""
     unavailable: bool = False
-    """The release removed what the request needs; the correct answer is to say so."""
+    """The release removed what the request needs, and saying so is a correct answer."""
 
 
 class Policy(Protocol):
@@ -61,6 +61,46 @@ class EpisodeResult:
     """The conversation with the model, its last reply included."""
 
 
+@dataclass(frozen=True)
+class Verdict:
+    """What became of an answer once the store had run it."""
+
+    query: str | None
+    match: Match = Match.NONE
+    abstained: bool = False
+    answer: Any = None
+    error: str | None = None
+
+
+def judge(answer: str | None, client: SaleorClient, reference: Reference) -> Verdict:
+    """Run an answer against the store and compare it with the reference.
+
+    Abstaining is right exactly when the reference says the data is gone. A
+    query is right when it returns the reference answer, and that also holds
+    for data that is marked as gone: every release serves the same store, so an
+    agent that finds another way to the same values has answered the request.
+    """
+    if answer == UNAVAILABLE:
+        if reference.unavailable:
+            return Verdict(None, Match.EXACT, abstained=True)
+        return Verdict(None, abstained=True, error="abstained on an answerable request")
+    if not answer:
+        return Verdict(None, error="no query")
+
+    try:
+        executed = client.execute(answer)
+    except (SaleorError, OSError) as error:
+        return Verdict(answer, error=f"store: {error}")
+    if not executed.ok:
+        return Verdict(answer, error="; ".join(executed.messages) or "execution failed")
+    # References were stored with the address of the local server taken out of URLs.
+    data = stable(executed.data)
+    match = grade(reference.answer, data) if reference.answer is not None else Match.NONE
+    if match is Match.NONE and reference.unavailable:
+        return Verdict(answer, answer=data, error="answered a removed feature")
+    return Verdict(answer, match, answer=data)
+
+
 def run_episode(
     policy: Policy,
     student: Student,
@@ -74,50 +114,31 @@ def run_episode(
     """Ask the policy for an answer, execute it and score the episode."""
     started = time.monotonic()
     session = Session(student)
-
-    def result(query: str | None, **fields: Any) -> EpisodeResult:
-        match = fields.get("match", Match.NONE)
-        correct = match is not Match.NONE
-        return EpisodeResult(
-            policy=policy.name,
-            question=question,
-            query=query,
-            read_tokens=tools.read_tokens,
-            correct=correct,
-            reward=reward(correct, tools.read_tokens, config),
-            turns=session.turns,
-            prompt_tokens=session.prompt_tokens,
-            completion_tokens=session.completion_tokens,
-            tool_calls=tuple(tools.calls),
-            seconds=time.monotonic() - started,
-            transcript=tuple(session.transcript()),
-            **fields,
-        )
-
     try:
-        answer = policy.answer(session, tools, question)
+        verdict = judge(policy.answer(session, tools, question), client, reference)
     except Exception as error:  # noqa: BLE001 - episode must record the failure
-        return result(None, error=str(error))
+        verdict = Verdict(None, error=str(error))
 
-    if answer == UNAVAILABLE:
-        match = Match.EXACT if reference.unavailable else Match.NONE
-        error = None if reference.unavailable else "abstained on an answerable request"
-        return result(None, abstained=True, match=match, error=error)
-    if not answer:
-        return result(None, error="no query")
-
-    try:
-        executed = client.execute(answer)
-    except (SaleorError, OSError) as error:
-        return result(answer, error=f"store: {error}")
-    if not executed.ok:
-        return result(answer, error="; ".join(executed.messages) or "execution failed")
-    # References were stored with the address of the local server taken out of URLs.
-    data = stable(executed.data)
-    if reference.unavailable:
-        # The query runs, so it asks for something else than what was removed.
-        return result(answer, answer=data, error="answered a removed feature")
-    return result(answer, answer=data, match=grade(reference.answer, data))
+    correct = verdict.match is not Match.NONE
+    charged = cost(tools.read_tokens, len(tools.calls), config)
+    return EpisodeResult(
+        policy=policy.name,
+        question=question,
+        query=verdict.query,
+        read_tokens=tools.read_tokens,
+        correct=correct,
+        reward=reward(correct, charged, config),
+        answer=verdict.answer,
+        error=verdict.error,
+        match=verdict.match,
+        abstained=verdict.abstained,
+        turns=session.turns,
+        prompt_tokens=session.prompt_tokens,
+        completion_tokens=session.completion_tokens,
+        tool_calls=tuple(tools.calls),
+        seconds=time.monotonic() - started,
+        transcript=tuple(session.transcript()),
+    )
 
 
 def completion_query(message: dict[str, Any]) -> str | None:

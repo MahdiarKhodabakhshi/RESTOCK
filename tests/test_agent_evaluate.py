@@ -47,7 +47,7 @@ def test_on_a_later_release_the_reference_follows_how_the_task_was_settled():
 
     assert reference(settled, "3.21", base="3.20") == Reference(settled.answer)
     assert reference(settled, "3.22", base="3.20") == Reference({"shop": {"title": "S"}})
-    assert reference(settled, "3.23", base="3.20") == Reference(unavailable=True)
+    assert reference(settled, "3.23", base="3.20") == Reference(settled.answer, unavailable=True)
     assert reference(settled, "3.24", base="3.20") is None
     assert reference(settled, "3.25", base="3.20") is None
     assert reference(settled, "3.26", base="3.20") == Reference(settled.answer)
