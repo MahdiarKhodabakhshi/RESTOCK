@@ -73,11 +73,21 @@ def mutable_fields(schema: GraphQLSchema) -> list[tuple[str, str]]:
 
 
 def sample_mutations(
-    schema: GraphQLSchema, rng: Random, *, renames: int = 0, removals: int = 0
+    schema: GraphQLSchema,
+    rng: Random,
+    *,
+    renames: int = 0,
+    removals: int = 0,
+    among: Sequence[tuple[str, str]] | None = None,
 ) -> list[Mutation]:
-    """Draw distinct fields to rename and remove, keeping every type non-empty."""
+    """Draw distinct fields to rename and remove, keeping every type non-empty.
+
+    ``among`` limits the draw to the given (type, field) pairs, for changes
+    that have to land on the fields of one query. It defaults to every field
+    of ``mutable_fields``.
+    """
     remaining = {name: len(getattr(t, "fields", ())) for name, t in schema.type_map.items()}
-    candidates = mutable_fields(schema)
+    candidates = mutable_fields(schema) if among is None else list(among)
     rng.shuffle(candidates)
 
     mutations: list[Mutation] = []
