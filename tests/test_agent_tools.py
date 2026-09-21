@@ -1,7 +1,7 @@
 from graphql import build_schema
 
 from restock.agent.signal import version_signal
-from restock.agent.tools import SchemaTools
+from restock.agent.tools import NO_CALLS_LEFT, VALID, SchemaTools
 from restock.reward import reward
 
 SCHEMA = build_schema("""
@@ -132,3 +132,53 @@ def test_the_counter_decides_what_a_read_costs():
     session = tools(count_tokens=len)
     result = session.read_type("Money")
     assert result.tokens == len(result.text) == session.read_tokens
+
+
+def test_check_accepts_a_valid_query_and_charges_the_verdict():
+    session = tools()
+    result = session.check("{ products(first: 2) { name price { amount } } }")
+
+    assert result.text == VALID
+    assert session.read_tokens == result.tokens > 0
+    assert session.calls[-1].tool == "check"
+
+
+def test_check_names_what_is_wrong_and_the_nearest_name():
+    session = tools()
+    result = session.check("{ products(first: 2) { nme price { amount cents } } }")
+
+    first, second = result.text.splitlines()
+    assert first == "Cannot query field 'nme' on type 'Product'. Did you mean 'name'?"
+    assert second == "Cannot query field 'cents' on type 'Money'."
+
+
+def test_check_reports_a_syntax_error():
+    result = tools().check("{ products(first: 2) { name ")
+    assert result.text.startswith("Syntax Error:")
+
+
+def test_check_covers_arguments_and_input_fields():
+    session = tools()
+    unknown_argument = session.check('{ products(search: "mug") { name } }').text
+    unknown_input = session.check('{ products(filter: { serch: "mug" }) { name } }').text
+
+    assert "Unknown argument 'search' on field 'Query.products'." in unknown_argument
+    assert "type 'ProductFilter' not to include unknown field 'serch'" in unknown_input
+    assert "Did you mean 'search'?" in unknown_input
+
+
+def test_tools_refuse_once_the_calls_are_used_up():
+    session = tools(max_calls=2)
+    session.read_type("Product")
+    session.search_fields("price")
+
+    refused = [
+        session.read_type("Money"),
+        session.search_fields("name"),
+        session.check("{ products { name } }"),
+    ]
+
+    assert [result.text for result in refused] == [NO_CALLS_LEFT] * 3
+    # A refusal is still an answer the agent has to read.
+    assert len(session.calls) == 5
+    assert all(result.tokens > 0 for result in refused)
