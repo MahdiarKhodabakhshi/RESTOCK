@@ -30,21 +30,25 @@ real and queries can be executed.
 
 ## What is in this repository
 
-The environment and the task set: the schema history, the simulated versions,
-the reward, a local Saleor that serves one store from several releases, the
-pipeline that builds (question, query) tasks from that store, and the schema
-tools an agent uses during an episode. Model training is not part of this code.
+The environment, the task set and the evaluation: the schema history, the
+simulated versions, the reward, a local Saleor that serves one store from
+several releases, the pipeline that builds (question, query) tasks from that
+store, the schema tools an agent uses during an episode, and the scoring of
+recorded episodes. The scripts that train the baselines are under `scripts/`.
 
 | Module | What it does |
 | --- | --- |
 | `restock.schema.fetch` | Downloads the schema of any Saleor release tag |
 | `restock.schema.diff` | Structured diff of two schema versions, with reachability from `Query` |
 | `restock.schema.mutate` | Simulated versions: rename and remove fields, rewrite queries back to the real schema |
-| `restock.reward` | Episode reward and result comparison |
+| `restock.reward` | Episode reward and grading of an answer against the reference |
 | `restock.agent.tools` | Schema-reading tools (`read_type`, `search_fields`) with cumulative token counts |
 | `restock.agent.signal` | Version signal: release id and query-side breaking changes since training |
 | `restock.agent.policies` | Baselines: always-read, memorised-only, and selective tool use |
-| `restock.agent.evaluate` | Episode loop and accuracy / read-token report by changed vs untouched |
+| `restock.agent.tokens` | Counts what was read with the student's tokenizer |
+| `restock.agent.evaluate` | Runs a policy over a task file, several episodes at once |
+| `restock.agent.runs` | Keeps every episode of a run: conversation, tool calls, answer, score |
+| `restock.agent.report` | Accuracy with bootstrap intervals per task group; paired comparison of two runs |
 | `restock.saleor.runtime` | Runs Postgres and Saleor releases with Apptainer |
 | `restock.saleor.seed` | Adds products, customers, orders, digital content and app extensions to the sample store |
 | `restock.saleor.build` | Builds the store once and upgrades a copy for each later release |
@@ -186,16 +190,19 @@ uv run restock tasks generate --requests 3000 \
 uv run restock tasks verify \
   --teacher http://127.0.0.1:8100/v1 http://127.0.0.1:8101/v1
 uv run restock tasks split
+uv run restock tasks dev --size 500
 uv run restock tasks port \
   --teacher http://127.0.0.1:8100/v1 http://127.0.0.1:8101/v1
 uv run restock tasks stats
 ```
 
+`dev` moves whole groups of training tasks to a development set, on which models
+are chosen, and leaves the test file as it is. Once a test set exists, `split`
+refuses to draw a new one unless it is given `--force`.
+
 ## Baselines
 
-Serve the student, then score a policy on a task file. Reports accuracy and mean
-schema tokens read, split into changed / deprecated / untouched. On a later
-release only tasks with a ``same`` or ``ported`` reference are scored.
+Serve the student, then run a policy on a task file:
 
 ```bash
 sbatch scripts/serve_model.sh Qwen/Qwen3-8B student 8200
@@ -204,6 +211,33 @@ uv run restock eval data/tasks/test.jsonl --policy always_read \
   --release 3.20 --student http://127.0.0.1:8200/v1 --limit 50
 uv run restock eval data/tasks/test.jsonl --policy memorised \
   --release 3.23 --trained-on 3.20.0 --student http://127.0.0.1:8200/v1
+```
+
+An answer is correct when the query returns the reference response, or the same
+values under other keys. Response keys are chosen by the query and not by the
+request: an alias, a field that was renamed in a later release, or a lookup
+through a list instead of by ID all change the keys and leave the information
+the same. The values of one record have to stay together, and a reference as
+small as a count or a flag has to be matched exactly, since many fields could
+return it. Both rates are reported, as `correct` and `exact`.
+
+On a later release a task is scored against what `restock tasks port` found
+there: the same answer, the answer of a ported query, or, when the release
+removed the data, the single word `UNAVAILABLE`. A policy that writes a query
+for removed data is wrong, and so is one that answers `UNAVAILABLE` when the
+data exists. Tasks are reported in four groups: `changed`, `removed`,
+`deprecated` and `untouched`.
+
+Every episode is written to a file under `data/runs/` with the conversation,
+the tool calls and their token counts, the answer and its score. Tokens are
+counted with the student's tokenizer (`--tokenizer`). Tables are computed from
+those files, with a 95% bootstrap interval over tasks, and two runs on the same
+tasks are compared task by task:
+
+```bash
+uv run restock report data/runs/student_memorised_3.23.jsonl
+uv run restock report data/runs/student_memorised_3.23.jsonl \
+  --against data/runs/student_always_read_3.23.jsonl
 ```
 
 Supervised examples for the memorised baseline (no schema in the prompt):
