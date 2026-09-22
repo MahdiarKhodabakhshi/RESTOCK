@@ -4,14 +4,13 @@ from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
-from graphql import GraphQLSchema
-
 from restock.agent.episode import DEFAULT_REWARD, Policy, Reference, run_episode
 from restock.agent.model import Student
 from restock.agent.runs import episode_record
 from restock.agent.signal import version_signal
 from restock.agent.tokens import TokenCounter, count_tokens
 from restock.agent.tools import SchemaTools
+from restock.agent.world import World
 from restock.reward import RewardConfig
 from restock.saleor.client import SaleorClient
 from restock.schema.diff import Change
@@ -39,8 +38,24 @@ def reference(task: Task, release: str, *, base: str) -> Reference | None:
     return None
 
 
-def task_group(task: Task, reference: Reference) -> str:
-    """One of ``restock.agent.runs.GROUPS``."""
+def reference_query(task: Task, release: str, *, base: str) -> str | None:
+    """The query that gives the reference answer on ``release``, if there is one."""
+    if release == base:
+        return task.query
+    later = task.later.get(release)
+    if later is not None and later.status in ("same", "ported"):
+        return later.query
+    return None
+
+
+def task_group(task: Task, reference: Reference, world: World | None = None) -> str:
+    """One of ``restock.agent.runs.GROUPS``.
+
+    On a real release the group says what that release does to the task. In a
+    simulated version it says what the simulated changes do to it.
+    """
+    if world is not None and world.mutations:
+        return world.touch(task) or "untouched"
     if reference.unavailable:
         return "removed"
     if task.broken:
@@ -53,27 +68,28 @@ def task_group(task: Task, reference: Reference) -> str:
 def evaluate(
     policy: Policy,
     student: Student,
-    schema: GraphQLSchema,
     client: SaleorClient,
     tasks: Iterable[Task],
     *,
+    world_of: Callable[[Task], World],
     release: str,
     base: str,
     trained_on: str | None = None,
     changes: Iterable[Change] = (),
-    signal_version: str | None = None,
     config: RewardConfig = DEFAULT_REWARD,
     counter: TokenCounter = count_tokens,
+    max_calls: int | None = None,
     workers: int = 1,
     log: Log | None = None,
 ) -> list[dict[str, Any]]:
     """Run one episode per task that has a reference on ``release``.
 
-    Returns the episode records in the order of ``tasks``. ``release`` is the
-    key used in ``task.later`` (for example ``3.23``); ``signal_version`` is
-    what the prompt shows and defaults to it.
+    ``world_of`` gives the API each task is asked on: the release as it is
+    served, or a simulated version of it. ``release`` is the key used in
+    ``task.later`` (for example ``3.23``). Returns the episode records in the
+    order of ``tasks``.
     """
-    signal = version_signal(signal_version or release, trained_on=trained_on, changes=changes)
+    changes = tuple(changes)
     scored = [
         (task, expected)
         for task in tasks
@@ -82,9 +98,18 @@ def evaluate(
 
     def episode(item: tuple[Task, Reference]) -> dict[str, Any]:
         task, expected = item
-        tools = SchemaTools(schema, signal, count_tokens=counter)
-        result = run_episode(policy, student, tools, client, task.question, expected, config=config)
-        return episode_record(task, task_group(task, expected), expected, result)
+        world = world_of(task)
+        expected = world.reference(task, expected)
+        tools = SchemaTools(
+            world.schema,
+            version_signal(world.version, trained_on=trained_on, changes=changes),
+            count_tokens=counter,
+            max_calls=max_calls,
+        )
+        result = run_episode(
+            policy, student, tools, world.api(client), task.question, expected, config=config
+        )
+        return episode_record(task, task_group(task, expected, world), expected, result)
 
     records = []
     with ThreadPoolExecutor(max(1, workers)) as pool:

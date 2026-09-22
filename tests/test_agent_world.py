@@ -75,7 +75,10 @@ def test_a_rename_shows_in_the_schema_and_in_the_reference_query(release):
     assert "sku" in release.schema.type_map["Variant"].fields
     assert world.touch(task()) == "changed"
     assert "variants {\n      code\n      stock" in world.gold(task())
-    assert world.reference(task(), Reference(ANSWER)) == Reference(ANSWER)
+    # The reference answer is keyed the way a server of this version would key it.
+    assert world.reference(task(), Reference(ANSWER)) == Reference(
+        {"product": {"name": "Alpine Tee", "variants": [{"code": "RS-0001-S", "stock": 4}]}}
+    )
 
 
 def test_a_removal_makes_abstaining_a_correct_answer(release):

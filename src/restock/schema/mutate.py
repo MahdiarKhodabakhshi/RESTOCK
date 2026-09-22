@@ -9,17 +9,22 @@ against it and then rewritten back before they are executed.
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
 from random import Random
+from typing import Any
 
 from graphql import (
     DocumentNode,
     FieldNode,
     GraphQLError,
+    GraphQLNamedType,
     GraphQLSchema,
+    InlineFragmentNode,
     NameNode,
     ObjectTypeDefinitionNode,
+    SelectionSetNode,
     TypeInfo,
     TypeInfoVisitor,
     Visitor,
+    get_named_type,
     is_object_type,
     parse,
     print_ast,
@@ -206,3 +211,54 @@ def rename_query_fields(query: str, real: GraphQLSchema, mutations: Iterable[Mut
             return replace(node, name=NameNode(value=new_name))
 
     return print_ast(visit(document, TypeInfoVisitor(type_info, ApplyRenames())))
+
+
+def rename_response_keys(
+    data: Any, query: str, real: GraphQLSchema, mutations: Iterable[Mutation]
+) -> Any:
+    """The response to ``query`` as a server with the renames applied would key it.
+
+    ``data`` is what the real server returned for ``query``. A field that was
+    selected without an alias answers under its name, so on the mutated version
+    it answers under its new name. Values are not touched.
+    """
+    renames = {
+        (mutation.type_name, mutation.field): mutation.new_name
+        for mutation in mutations
+        if isinstance(mutation, Rename)
+    }
+    if not renames:
+        return data
+    operation = parse(query).definitions[0]
+    return _rename_keys(data, operation.selection_set, real.query_type, real, renames)
+
+
+def _rename_keys(
+    data: Any,
+    selection_set: SelectionSetNode | None,
+    parent: GraphQLNamedType | None,
+    schema: GraphQLSchema,
+    renames: dict[tuple[str, str], str],
+) -> Any:
+    if isinstance(data, list):
+        return [_rename_keys(item, selection_set, parent, schema, renames) for item in data]
+    if not isinstance(data, dict) or selection_set is None or parent is None:
+        return data
+
+    renamed = dict(data)
+    for selection in selection_set.selections:
+        if isinstance(selection, InlineFragmentNode):
+            condition = selection.type_condition
+            inner = schema.type_map.get(condition.name.value) if condition else parent
+            renamed = _rename_keys(renamed, selection.selection_set, inner, schema, renames)
+        elif isinstance(selection, FieldNode):
+            name = selection.name.value
+            key = selection.alias.value if selection.alias else name
+            if key not in renamed:
+                continue
+            definition = getattr(parent, "fields", {}).get(name)
+            inner = get_named_type(definition.type) if definition else None
+            value = _rename_keys(renamed.pop(key), selection.selection_set, inner, schema, renames)
+            new_key = key if selection.alias else renames.get((parent.name, name), name)
+            renamed[new_key] = value
+    return renamed

@@ -25,6 +25,7 @@ from restock.schema.mutate import (
     apply_mutations,
     mutable_fields,
     rename_query_fields,
+    rename_response_keys,
     rewrite_query,
     sample_mutations,
 )
@@ -76,9 +77,20 @@ class World:
         return "changed" if hit else None
 
     def reference(self, task: Task, reference: Reference) -> Reference:
-        """The reference of a task in this world, given its reference on the release."""
-        if self.touch(task) == "removed":
+        """The reference of a task in this world, given its reference on the release.
+
+        A renamed field answers under its new name, so the reference answer is
+        keyed the way this world's server would key it. Where a field the task
+        needs is gone, saying so becomes a correct answer.
+        """
+        touch = self.touch(task)
+        if touch == "removed":
             return Reference(reference.answer, unavailable=True)
+        if touch == "changed" and reference.answer is not None:
+            answer = rename_response_keys(
+                reference.answer, task.query, self.release.schema, self.mutations
+            )
+            return Reference(answer, reference.unavailable)
         return reference
 
     def gold(self, task: Task) -> str | None:
