@@ -47,6 +47,8 @@ recorded episodes. The scripts that train the baselines are under `scripts/`.
 | `restock.agent.policies` | Policies: always-read, memorised-only, and an agent that decides when to use the tools |
 | `restock.agent.world` | The API of an episode: a real release, or a simulated version with renamed and removed fields |
 | `restock.agent.tokens` | Counts what was read with the student's tokenizer |
+| `restock.agent.scripted` | Oracle reader: reads exactly the types the reference query uses |
+| `restock.agent.training` | The episode as a GRPO trainer drives it |
 | `restock.agent.evaluate` | Runs a policy over a task file, several episodes at once |
 | `restock.agent.runs` | Keeps every episode of a run: conversation, tool calls, answer, score |
 | `restock.agent.report` | Accuracy with bootstrap intervals per task group; paired comparison of two runs |
@@ -116,26 +118,49 @@ mutated = build_ast_schema(apply_mutations(document, mutations))
 query_for_saleor = rewrite_query(agent_query, mutated, mutations)
 ```
 
-An episode binds tools to the schema the agent may see. The version signal is
-prompt context; only ``read_type`` and ``search_fields`` add to ``read_tokens``:
+## An episode
+
+The agent gets a request and one fact about the API: the version it is talking
+to, next to the version its own knowledge is from. It is not told what changed
+between the two. It can answer at once or use three tools first:
+
+| Tool | What it returns |
+| --- | --- |
+| `search_fields(text)` | Fields whose type or field name contains the text |
+| `read_type(name)` | The definition of one type on this version |
+| `check(query)` | Whether a query is valid on this version, and the validation errors if not |
+
+The episode ends with a query, or with the single word `UNAVAILABLE` when this
+version does not offer the data. Every tool result is counted in the tokens of
+the student's tokenizer, a fixed number of tokens is added per call for the
+extra round trip, and after six calls the tools refuse. The reward is 1 for a
+correct answer, less a share that grows with what the tools were charged, and 0
+for a wrong one.
+
+The API of an episode is either a release as it is served or a simulated
+version of it, in which fields are renamed or removed. The tools show the
+simulated schema, a query has to be valid on it, and it is translated back
+before the store runs it, so the same store answers every version:
 
 ```python
-from graphql import build_schema
+from random import Random
 
-from restock.agent import SchemaTools, version_signal
-from restock.schema.diff import diff_schemas
+from restock.agent.world import Release, sample_world
 from restock.schema.fetch import load_schema
 
-old, new = build_schema(load_schema("3.20.0")), build_schema(load_schema("3.23.0"))
-tools = SchemaTools(
-    new,
-    version_signal("3.23.0", trained_on="3.20.0", changes=diff_schemas(old, new)),
+release = Release.from_sdl("3.20.119", load_schema("3.20.119"))
+world = sample_world(
+    release, Random(0), version="3.27.3", task=task, renames_on_task=1, renames=4, removals=2
 )
-tools.version_signal()  # free
-tools.read_type("Product")  # charged
-tools.search_fields("checkout")  # charged
-tools.read_tokens  # into restock.reward.reward
+world.touch(task)  # "changed", "removed" or None
+world.gold(task)  # the reference query in the names of this version
+world.api(client).execute(world.gold(task))  # answered by the real store
 ```
+
+Training and evaluation run this one episode. `restock.agent.training.Rollout`
+presents it to a GRPO trainer, `restock.agent.policies.Agent` plays it against a
+served model, and both use the same prompt, tools, store and judge. The prompt
+a model sees in training is token for token the prompt it sees in evaluation.
 
 ## Local Saleor
 
@@ -212,6 +237,19 @@ uv run restock eval data/tasks/test.jsonl --policy always_read \
   --release 3.20 --student http://127.0.0.1:8200/v1 --limit 50
 uv run restock eval data/tasks/test.jsonl --policy memorised \
   --release 3.23 --trained-on 3.20.0 --student http://127.0.0.1:8200/v1
+uv run restock eval data/tasks/test.jsonl --policy agent \
+  --release 3.23 --trained-on 3.20 --student http://127.0.0.1:8200/v1
+```
+
+The `oracle` policy needs no model. It reads the types of the reference query
+and answers with that query, which shows what the environment itself reproduces
+and what reading costs at the least. The same command evaluates on simulated
+versions of the release the tasks were written on:
+
+```bash
+uv run restock eval data/tasks/dev.jsonl --policy oracle --release 3.20
+uv run restock eval data/tasks/dev.jsonl --policy oracle --release 3.20 \
+  --renames-on-task 2 --renames 4 --removals 2 --world-version 3.27.0
 ```
 
 An answer is correct when the query returns the reference response, or the same
@@ -251,4 +289,9 @@ uv run restock sft data/tasks/train.jsonl --out data/sft/always_read_3.20.jsonl 
 # LoRA SFT under Slurm, then serve the merged weights
 sbatch scripts/sft_memorised.sh
 sbatch scripts/serve_model.sh data/models/memorised-3.20/merged memorised 8201
+
+# GRPO on the agent episode; Saleor 3.20 must be up. --changed is the share of
+# episodes on a simulated later version, 0 trains on the known release only.
+sbatch scripts/grpo_agent.sh --model data/models/memorised-3.20/merged \
+  --out data/models/agent --changed 0.5
 ```
