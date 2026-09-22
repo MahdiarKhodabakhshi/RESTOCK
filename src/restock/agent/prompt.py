@@ -67,20 +67,17 @@ TOOL_SPECS: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
-            "name": "search_fields",
+            "name": "check",
             "description": (
-                "Find fields of the API whose type or field name contains a text. "
-                "Gives up to 40 matches, one per line, as Type.field: ReturnType."
+                "Say whether a GraphQL query is valid on this version of the API, without "
+                "running it. Gives Valid. or the errors, which name what is wrong."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "text": {
-                        "type": "string",
-                        "description": "Part of a name, for example checkout.",
-                    }
+                    "query": {"type": "string", "description": "The query to validate."}
                 },
-                "required": ["text"],
+                "required": ["query"],
             },
         },
     },
@@ -107,17 +104,20 @@ TOOL_SPECS: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
-            "name": "check",
+            "name": "search_fields",
             "description": (
-                "Say whether a GraphQL query is valid on this version of the API, without "
-                "running it. Gives Valid. or the errors, which name what is wrong."
+                "Find fields of the API whose type or field name contains a text. "
+                "Gives up to 40 matches, one per line, as Type.field: ReturnType."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "query": {"type": "string", "description": "The query to validate."}
+                    "text": {
+                        "type": "string",
+                        "description": "Part of a name, for example checkout.",
+                    }
                 },
-                "required": ["query"],
+                "required": ["text"],
             },
         },
     },
@@ -126,7 +126,8 @@ TOOL_SPECS: list[dict[str, Any]] = [
 
 The training environment exposes the same three tools as methods, and their
 docstrings have to give exactly these descriptions: the model should see one
-prompt in training and in evaluation.
+prompt in training and in evaluation. For the same reason they are listed in
+alphabetical order, which is the order the trainer finds the methods in.
 """
 
 

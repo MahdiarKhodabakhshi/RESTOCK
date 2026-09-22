@@ -100,9 +100,9 @@ def test_agent_answers_directly_when_the_model_calls_no_tool():
     assert session.calls == []
     sent = requests[0]
     assert [tool["function"]["name"] for tool in sent["tools"]] == [
-        "search_fields",
-        "read_type",
         "check",
+        "read_type",
+        "search_fields",
     ]
     prompt = sent["messages"][-1]["content"]
     assert prompt.startswith(
