@@ -28,6 +28,7 @@ from restock.saleor.client import SaleorClient
 from restock.tasks.task import Task
 
 THINKING = re.compile(r"<think>.*?</think>", re.DOTALL)
+LOGGED_CHARS = 400
 
 Log = Callable[[dict[str, Any]], None]
 
@@ -105,8 +106,11 @@ class Rollout:
         """  # noqa: E501
         return self._tools.check(str(query)).text
 
-    def _score(self, text: str) -> float:
-        """Judge the final message of the model and return the reward of the episode."""
+    def _score(self, text: str, messages: list[dict[str, Any]] | None = None) -> float:
+        """Judge the final message of the model and return the reward of the episode.
+
+        ``messages`` is what the rollout produced after the request, for the log.
+        """
         setup = self._setup
         answer = completion_query({"content": THINKING.sub("", text or "").strip()})
         try:
@@ -131,6 +135,7 @@ class Rollout:
                     "match": str(verdict.match),
                     "error": verdict.error,
                     "reward": value,
+                    "messages": [_shortened(message) for message in messages or []],
                 }
             )
         return value
@@ -139,7 +144,9 @@ class Rollout:
 def rewards(completions: list[Any], environments: list[Rollout], **_: Any) -> list[float]:
     """Reward function for the trainer: score each rollout by its last message."""
     return [
-        environment._score(final_text(completion))
+        environment._score(
+            final_text(completion), completion if isinstance(completion, list) else None
+        )
         for completion, environment in zip(completions, environments, strict=True)
     ]
 
@@ -152,6 +159,14 @@ def final_text(completion: Any) -> str:
         if message.get("role", "assistant") == "assistant":
             return message.get("content") or ""
     return ""
+
+
+def _shortened(message: dict[str, Any]) -> dict[str, Any]:
+    """A message for the log: tool results are cut, since the calls say what was read."""
+    content = message.get("content")
+    if message.get("role") == "tool" and isinstance(content, str) and len(content) > LOGGED_CHARS:
+        return {**message, "content": content[:LOGGED_CHARS] + "..."}
+    return message
 
 
 def rows(tasks: list[Task], *, seed: int = 0) -> list[dict[str, Any]]:

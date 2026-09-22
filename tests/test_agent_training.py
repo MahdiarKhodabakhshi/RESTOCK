@@ -169,6 +169,27 @@ def test_every_scored_rollout_is_logged(release):
     assert record["query"] == QUERY
     assert record["match"] == "none" and record["reward"] == 0.0
     assert record["error"] == "Cannot query field 'sku' on type 'Variant'."
+    assert record["messages"] == []
+
+
+def test_the_log_keeps_the_conversation_with_long_tool_results_cut(release):
+    records = []
+    rollout = started(setup(release, log=records.append))
+    completion = [
+        {"role": "assistant", "content": "", "tool_calls": [{"type": "function"}]},
+        {"role": "tool", "name": "read_type", "content": "x" * 1000},
+        {"role": "tool", "name": "check", "content": "Valid."},
+        {"role": "assistant", "content": QUERY},
+    ]
+
+    assert rewards([completion], [rollout]) == [1.0]
+
+    logged = records[0]["messages"]
+    assert [message["role"] for message in logged] == ["assistant", "tool", "tool", "assistant"]
+    assert logged[1]["content"] == "x" * 400 + "..."
+    assert logged[2]["content"] == "Valid."
+    assert logged[3]["content"] == QUERY
+    assert completion[1]["content"] == "x" * 1000
 
 
 def test_rewards_scores_each_rollout_by_its_last_message(release):
