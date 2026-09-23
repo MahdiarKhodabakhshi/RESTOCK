@@ -17,9 +17,10 @@ after a version change without being retrained.
 
 1. **Memorise.** Supervised training on one API version, so the model can write
    queries without reading the schema.
-2. **RL over simulated versions.** Each episode renames or removes fields in the
-   schema the agent sees and tells it which version it is on. The reward is
-   execution correctness, discounted by the schema tokens the agent chose to read.
+2. **RL over simulated versions.** Each episode changes the schema the agent
+   sees the way a release can (fields, arguments, input fields, enum values,
+   types) and tells it which version it is on. The reward is execution
+   correctness, discounted by the schema tokens the agent chose to read.
 3. **Test on real releases.** Evaluate on later Saleor releases the model never
    saw, against an always-read agent, a memorised-only model and an
    efficiency-RL model trained on a single version.
@@ -40,12 +41,13 @@ recorded episodes. The scripts that train the baselines are under `scripts/`.
 | --- | --- |
 | `restock.schema.fetch` | Downloads the schema of any Saleor release tag |
 | `restock.schema.diff` | Structured diff of two schema versions, with reachability from `Query` |
-| `restock.schema.mutate` | Simulated versions: rename and remove fields, rewrite queries back to the real schema |
+| `restock.schema.mutate` | Simulated versions: rename, remove and retype schema members, rewrite queries back to the real schema |
+| `restock.schema.names` | New names for renamed members, in styles used for training and styles held out |
 | `restock.reward` | Episode reward and grading of an answer against the reference |
 | `restock.agent.tools` | Schema tools (`search_fields`, `read_type`, `check`) with cumulative token counts |
 | `restock.agent.signal` | Version signal: release id and query-side breaking changes since training |
 | `restock.agent.policies` | Policies: always-read, memorised-only, and an agent that decides when to use the tools |
-| `restock.agent.world` | The API of an episode: a real release, or a simulated version with renamed and removed fields |
+| `restock.agent.world` | The API of an episode: a real release, or a simulated later version drawn from the release history |
 | `restock.agent.tokens` | Counts what was read with the student's tokenizer |
 | `restock.agent.scripted` | Oracle reader: reads exactly the types the reference query uses |
 | `restock.agent.training` | The episode as a GRPO trainer drives it |
@@ -138,20 +140,21 @@ correct answer, less a share that grows with what the tools were charged, and 0
 for a wrong one.
 
 The API of an episode is either a release as it is served or a simulated
-version of it, in which fields are renamed or removed. The tools show the
+version of it. A simulated version can rename or remove a field, an argument,
+an input field or an enum value, drop a type, replace an enum by a string, or
+add a field under a second name. How many of those changes a version carries
+follows the nine Saleor releases from 3.15 to 3.23. The tools show the
 simulated schema, a query has to be valid on it, and it is translated back
 before the store runs it, so the same store answers every version:
 
 ```python
 from random import Random
 
-from restock.agent.world import Release, sample_world
+from restock.agent.world import TRAINING, Release
 from restock.schema.fetch import load_schema
 
 release = Release.from_sdl("3.20.119", load_schema("3.20.119"))
-world = sample_world(
-    release, Random(0), version="3.27.3", task=task, renames_on_task=1, renames=4, removals=2
-)
+world = TRAINING.sample(release, task, Random(0))
 world.touch(task)  # "changed", "removed" or None
 world.gold(task)  # the reference query in the names of this version
 world.api(client).execute(world.gold(task))  # answered by the real store
@@ -248,9 +251,11 @@ versions of the release the tasks were written on:
 
 ```bash
 uv run restock eval data/tasks/dev.jsonl --policy oracle --release 3.20
-uv run restock eval data/tasks/dev.jsonl --policy oracle --release 3.20 \
-  --renames-on-task 2 --renames 4 --removals 2 --world-version 3.27.0
+uv run restock eval data/tasks/dev.jsonl --policy oracle --release 3.20 --simulate few
 ```
+
+`--simulate` takes `quiet`, `few` or `burst` for the held-out simulated test,
+or `training` for a draw from the versions used in training.
 
 An answer is correct when the query returns the reference response, or the same
 values under other keys. Response keys are chosen by the query and not by the
