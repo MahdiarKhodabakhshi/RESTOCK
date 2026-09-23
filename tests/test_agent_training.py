@@ -1,4 +1,5 @@
 import inspect
+from dataclasses import replace
 
 import pytest
 from conftest import SHOP_DATA, SHOP_SDL, store_client
@@ -6,7 +7,7 @@ from conftest import SHOP_DATA, SHOP_SDL, store_client
 from restock.agent.prompt import SYSTEM, TOOL_SPECS
 from restock.agent.tools import NO_CALLS_LEFT, VALID
 from restock.agent.training import Rollout, Setup, drifting, final_text, rewards, rows
-from restock.agent.world import Release, Remove, Rename, mutated, unchanged
+from restock.agent.world import TRAINING, Release, Remove, Rename, mutated, unchanged
 from restock.reward import RewardConfig
 from restock.tasks.focus import Focus
 from restock.tasks.task import Task
@@ -231,24 +232,21 @@ def test_rows_pair_each_task_with_a_world_seed():
     assert rows(tasks, seed=4) != first
 
 
-def test_drifting_mixes_the_known_release_with_later_versions(release):
-    world_of = drifting(release, changed=0.5, on_task=0.5)
-    worlds = [world_of(TASK, seed) for seed in range(400)]
+def test_drifting_draws_one_world_per_seed_from_the_drift(release):
+    world_of = drifting(release)
+    worlds = [world_of(TASK, seed) for seed in range(200)]
 
     known = [world for world in worlds if world.version == "1.0"]
     later = [world for world in worlds if world.version != "1.0"]
-    touched = [world for world in later if world.touch(TASK)]
 
     assert all(not world.mutations for world in known)
-    assert 150 < len(known) < 250
-    assert 60 < len(touched) < 140
-    assert any(world.touch(TASK) == "removed" for world in touched)
-    assert any(world.touch(TASK) == "changed" for world in touched)
-    # A later version always carries a later version number, changed or not.
-    assert all(int(world.version.split(".")[1]) > 0 for world in later)
+    assert 60 < len(known) < 140
+    assert any(world.touch(TASK) for world in later)
+    assert any(world.touch(TASK) is None for world in later)
     assert world_of(TASK, 5).mutations == world_of(TASK, 5).mutations
+    assert world_of(TASK, 5).version == world_of(TASK, 5).version
 
 
-def test_drifting_can_be_switched_off(release):
-    world_of = drifting(release, changed=0.0)
+def test_a_run_on_the_known_release_only_is_a_drift_that_never_changes(release):
+    world_of = drifting(release, replace(TRAINING, changed=0.0))
     assert all(world_of(TASK, seed).version == "1.0" for seed in range(50))

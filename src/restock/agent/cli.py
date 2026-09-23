@@ -1,7 +1,7 @@
 """The ``restock eval``, ``restock report`` and ``restock sft`` commands."""
 
 import argparse
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import datetime
 from functools import cache
 from pathlib import Path
@@ -18,7 +18,14 @@ from restock.agent.runs import Run, file_hash, read_run, write_run
 from restock.agent.scripted import Oracle
 from restock.agent.sft import write_always_read_sft, write_sft
 from restock.agent.tokens import REGEX, counter
-from restock.agent.world import Release, World, sample_world, unchanged
+from restock.agent.world import (
+    TEST_SETS,
+    TRAINING,
+    Release,
+    World,
+    held_out_world,
+    unchanged,
+)
 from restock.saleor.client import SaleorClient
 from restock.saleor.runtime import Runtime, api_url
 from restock.schema.diff import diff_schemas
@@ -32,6 +39,7 @@ POLICIES = {
     "memorised": MemorisedOnly,
 }
 SCRIPTED = ("oracle",)
+TRAINING_SET = "training"
 # These baselines are given the list of breaking changes since the version they were
 # trained on. The agent is told the version only.
 LISTS_CHANGES = ("always_read", "memorised")
@@ -60,19 +68,15 @@ def add_commands(commands: argparse._SubParsersAction) -> None:
     eval_cmd.add_argument(
         "--max-calls", type=int, default=6, help="tool calls after which the tools refuse"
     )
-    world = eval_cmd.add_argument_group(
-        "simulated version",
-        "Change the schema the policy sees, per task, while the store keeps serving the "
-        "release. Without these options the release is evaluated as it is.",
+    eval_cmd.add_argument(
+        "--simulate",
+        choices=[*sorted(TEST_SETS), TRAINING_SET],
+        default=None,
+        help="ask each task on a simulated later version, while the store keeps serving the "
+        "release: one of the sets of the simulated test, or a draw from the versions used in "
+        "training",
     )
-    world.add_argument("--renames-on-task", type=int, default=0, help="fields of the task renamed")
-    world.add_argument("--removals-on-task", type=int, default=0, help="fields of the task removed")
-    world.add_argument("--renames", type=int, default=0, help="other fields renamed")
-    world.add_argument("--removals", type=int, default=0, help="other fields removed")
-    world.add_argument("--world-seed", type=int, default=0)
-    world.add_argument(
-        "--world-version", default="simulated", help="version the policy is told it is talking to"
-    )
+    eval_cmd.add_argument("--world-seed", type=int, default=0, help="seed of the simulated set")
     eval_cmd.add_argument(
         "--out",
         type=Path,
@@ -126,7 +130,7 @@ def _eval(args: argparse.Namespace) -> int:
     if args.limit is not None:
         tasks = tasks[: args.limit]
 
-    simulated = any((args.renames, args.removals, args.renames_on_task, args.removals_on_task))
+    simulated = args.simulate is not None
     if simulated and args.release != args.base:
         raise SystemExit("simulated versions are built on the release the tasks were written on")
 
@@ -134,16 +138,10 @@ def _eval(args: argparse.Namespace) -> int:
     def world(task_id: str) -> World:
         if not simulated:
             return unchanged(served)
-        return sample_world(
-            served,
-            Random(f"{args.world_seed}:{task_id}"),
-            version=args.world_version,
-            renames=args.renames,
-            removals=args.removals,
-            task=by_id[task_id],
-            renames_on_task=args.renames_on_task,
-            removals_on_task=args.removals_on_task,
-        )
+        if args.simulate == TRAINING_SET:
+            rng = Random(f"{args.world_seed}:{task_id}")
+            return replace(TRAINING, changed=1.0).sample(served, by_id[task_id], rng)
+        return held_out_world(served, by_id[task_id], args.simulate, args.world_seed)
 
     by_id = {task.id: task for task in tasks}
     by_question = {task.question: task for task in tasks}
@@ -176,16 +174,7 @@ def _eval(args: argparse.Namespace) -> int:
         "limit": args.limit,
         "tokenizer": args.tokenizer,
         "max_calls": args.max_calls,
-        "world": {
-            "version": args.world_version,
-            "seed": args.world_seed,
-            "renames": args.renames,
-            "removals": args.removals,
-            "renames_on_task": args.renames_on_task,
-            "removals_on_task": args.removals_on_task,
-        }
-        if simulated
-        else None,
+        "world": {"set": args.simulate, "seed": args.world_seed} if simulated else None,
         "reward": asdict(DEFAULT_REWARD),
         "started": datetime.now().astimezone().isoformat(timespec="seconds"),
     }
@@ -210,7 +199,7 @@ def _eval(args: argparse.Namespace) -> int:
         client.close()
 
     run = Run(meta, episodes)
-    label = f"{args.release}-{args.world_version}" if simulated else args.release
+    label = f"{args.release}-{args.simulate}" if simulated else args.release
     out = args.out or args.data / "runs" / f"{args.model}_{policy.name}_{label}.jsonl"
     write_run(out, run)
     print("\n".join(summarise(run)))

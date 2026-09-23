@@ -14,6 +14,7 @@ Nothing here imports the trainer, so the class can be tested without a GPU.
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from functools import lru_cache
 from random import Random
 from typing import Any
 
@@ -22,7 +23,7 @@ from restock.agent.prompt import SYSTEM, agent_prompt
 from restock.agent.signal import version_signal
 from restock.agent.tokens import TokenCounter, count_tokens
 from restock.agent.tools import SchemaTools
-from restock.agent.world import Release, World, sample_world, unchanged
+from restock.agent.world import TRAINING, Drift, Release, World
 from restock.reward import Match, RewardConfig, cost, reward
 from restock.saleor.client import SaleorClient
 from restock.tasks.task import Task
@@ -180,32 +181,22 @@ def rows(tasks: list[Task], *, seed: int = 0) -> list[dict[str, Any]]:
     ]
 
 
-def drifting(release: Release, *, changed: float = 0.5, on_task: float = 0.5) -> Callable:
-    """A simple distribution over worlds for a training run.
+def drifting(release: Release, drift: Drift = TRAINING) -> Callable[[Task, int], World]:
+    """The worlds of a training run: ``drift`` applied to ``release``, one draw per seed.
 
-    With probability ``changed`` the task is asked on a later version, in which
-    a handful of fields are renamed or removed. In a share ``on_task`` of those
-    versions one or two of the changes fall on fields the task uses. Otherwise
-    the task is asked on the release the model knows.
+    ``replace(TRAINING, changed=0.0)`` gives a run on the known release only,
+    which is the control for training over versions.
     """
 
+    # The rollouts of one request ask for the same world one after the other.
+    @lru_cache(maxsize=256)
+    def world(task_id: str, seed: int) -> World:
+        return drift.sample(release, tasks[task_id], Random(seed))
+
+    tasks: dict[str, Task] = {}
+
     def world_of(task: Task, seed: int) -> World:
-        rng = Random(seed)
-        if rng.random() >= changed:
-            return unchanged(release)
-        major, minor = release.version.split(".")[:2]
-        version = f"{major}.{int(minor) + rng.randint(1, 12)}.{rng.randrange(60)}"
-        touches = rng.random() < on_task
-        removal = touches and rng.random() < 0.25
-        return sample_world(
-            release,
-            rng,
-            version=version,
-            renames=rng.randint(0, 6),
-            removals=rng.randint(0, 2),
-            task=task,
-            renames_on_task=0 if removal or not touches else rng.randint(1, 2),
-            removals_on_task=1 if removal else 0,
-        )
+        tasks[task.id] = task
+        return world(task.id, seed)
 
     return world_of

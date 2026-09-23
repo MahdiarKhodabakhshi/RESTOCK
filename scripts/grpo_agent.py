@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from dataclasses import replace
 from pathlib import Path
 
 from datasets import Dataset
@@ -26,7 +27,7 @@ from trl import GRPOConfig, GRPOTrainer
 from restock.agent.prompt import TOOL_SPECS
 from restock.agent.tokens import tokenizer_counter
 from restock.agent.training import Rollout, Setup, drifting, rewards, rows
-from restock.agent.world import Release
+from restock.agent.world import TRAINING, Release
 from restock.reward import RewardConfig
 from restock.saleor.client import SaleorClient
 from restock.saleor.runtime import Runtime, api_url
@@ -44,9 +45,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--out", type=Path, default=Path("data/models/agent"))
     parser.add_argument("--release", default="3.20")
     parser.add_argument("--trained-on", default="3.20", help="version the model is told it knows")
-    parser.add_argument("--changed", type=float, default=0.0, help="share of simulated versions")
+    parser.add_argument("--changed", type=float, default=0.0, help="share of later versions")
     parser.add_argument(
-        "--on-task", type=float, default=0.5, help="share of those that hit the task"
+        "--on-task",
+        type=float,
+        default=0.5,
+        help="share of the later versions with a breaking change in which one hits the task",
     )
     parser.add_argument("--limit", type=int, default=None, help="use at most N tasks")
     parser.add_argument("--max-steps", type=int, default=200)
@@ -100,7 +104,7 @@ def main() -> None:
     setup = Setup(
         tasks={task.id: task for task in tasks},
         client=client,
-        world_of=drifting(release, changed=args.changed, on_task=args.on_task),
+        world_of=drifting(release, replace(TRAINING, changed=args.changed, on_task=args.on_task)),
         trained_on=args.trained_on,
         counter=tokenizer_counter(args.model),
         config=RewardConfig(),
