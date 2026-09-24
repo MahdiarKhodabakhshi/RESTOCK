@@ -11,6 +11,7 @@ from graphql import build_schema
 
 from restock.agent.episode import DEFAULT_REWARD
 from restock.agent.evaluate import evaluate, reference_query
+from restock.agent.imitate import write_imitation
 from restock.agent.model import Student
 from restock.agent.policies import Agent, AlwaysRead, MemorisedOnly
 from restock.agent.report import compare, summarise
@@ -112,9 +113,20 @@ def add_commands(commands: argparse._SubParsersAction) -> None:
         help="memorised examples: also write recitation of every query-side type and field",
     )
     sft.add_argument(
+        "--imitate",
+        action="store_true",
+        help="scripted tool-calling episodes on training-style simulated versions",
+    )
+    sft.add_argument(
+        "--always-read",
+        action="store_true",
+        help="with --imitate, every episode searches and reads before it answers",
+    )
+    sft.add_argument("--seed", type=int, default=0, help="seed of the imitated worlds")
+    sft.add_argument(
         "--schema-version",
         default=None,
-        help="schema tag to load for --with-schema or --recite (default: --version as X.Y.0)",
+        help="schema tag for --with-schema, --recite or --imitate (default: --version as X.Y.0)",
     )
     sft.set_defaults(run=_sft)
 
@@ -225,14 +237,24 @@ def _sft(args: argparse.Namespace) -> int:
     tasks = read_tasks(args.tasks)
     schema = None
     sdl = None
-    if args.with_schema or args.recite:
+    if args.with_schema or args.recite or args.imitate:
         tag = args.schema_version or (
             args.version if args.version.count(".") >= 2 else f"{args.version}.0"
         )
         fetch_schema(tag, args.root)
         sdl = load_schema(tag, args.root)
         schema = build_schema(sdl)
-    if args.with_schema:
+    if args.imitate:
+        release = Release.from_sdl(tag, sdl)
+        count = write_imitation(
+            args.out,
+            tasks,
+            release,
+            trained_on=args.version,
+            seed=args.seed,
+            always_read=args.always_read,
+        )
+    elif args.with_schema:
         count = write_always_read_sft(
             args.out, tasks, schema, version=args.version, sdl=sdl, mutate_prob=0.5
         )
