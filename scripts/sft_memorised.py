@@ -31,6 +31,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--max-length", type=int, default=8192)
     parser.add_argument("--lora-r", type=int, default=16)
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument(
+        "--assistant-only",
+        action="store_true",
+        help="train only on assistant turns, including tool calls",
+    )
     return parser.parse_args()
 
 
@@ -100,7 +105,8 @@ def main() -> None:
         bf16=True,
         max_length=args.max_length,
         packing=False,
-        completion_only_loss=True,
+        completion_only_loss=not args.assistant_only,
+        assistant_only_loss=args.assistant_only,
         dataset_kwargs={"skip_prepare_dataset": False},
         report_to=[],
         seed=args.seed,

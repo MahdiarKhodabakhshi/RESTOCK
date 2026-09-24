@@ -91,7 +91,9 @@ def test_chosen_styles_fit_the_world():
     moved = mutated(release(), [Rename("Variant", "sku", "code")], "1.5.0")
     rng = Random(0)
 
-    assert {choose_style(task(), known, rng) for _ in range(20)} <= {"direct", "read"}
+    chosen = {choose_style(task(), known, rng) for _ in range(40)}
+    assert chosen <= {"direct", "read"}
+    assert chosen == {"direct", "read"}
     assert {choose_style(task(), gone, rng) for _ in range(20)} <= {"unavailable", "read"}
     assert {choose_style(task(), moved, rng) for _ in range(20)} <= {"check", "read"}
 

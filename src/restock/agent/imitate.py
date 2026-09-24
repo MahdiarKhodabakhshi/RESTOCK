@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterable, Iterator
+from dataclasses import replace
 from pathlib import Path
 from random import Random
 from typing import Any
@@ -87,7 +88,7 @@ def choose_style(task: Task, world: World, rng: Random) -> str:
         return rng.choice(("unavailable", "read"))
     if touch == "changed":
         return rng.choice(("check", "read"))
-    return rng.choice(("direct", "direct", "read"))
+    return rng.choice(("direct", "read"))
 
 
 def iter_imitation(
@@ -100,8 +101,10 @@ def iter_imitation(
 ) -> Iterator[dict]:
     """One scripted episode per task, on a draw from the training worlds."""
     rng = Random(seed)
+    # More later versions than the RL mix: the warm start has to see tool use often.
+    drift = replace(TRAINING, changed=0.75)
     for task in tasks:
-        world = TRAINING.sample(release, task, Random(rng.randrange(2**31)))
+        world = drift.sample(release, task, Random(rng.randrange(2**31)))
         style = "read" if always_read else choose_style(task, world, rng)
         messages = imitate_messages(task, world, trained_on=trained_on, style=style)
         if messages is None:
