@@ -107,9 +107,14 @@ def add_commands(commands: argparse._SubParsersAction) -> None:
         help="always-read examples: include a keyword schema slice in each prompt",
     )
     sft.add_argument(
+        "--recite",
+        action="store_true",
+        help="memorised examples: also write recitation of every query-side type and field",
+    )
+    sft.add_argument(
         "--schema-version",
         default=None,
-        help="schema tag to load for --with-schema (default: --version as X.Y.0)",
+        help="schema tag to load for --with-schema or --recite (default: --version as X.Y.0)",
     )
     sft.set_defaults(run=_sft)
 
@@ -218,17 +223,22 @@ def _report(args: argparse.Namespace) -> int:
 
 def _sft(args: argparse.Namespace) -> int:
     tasks = read_tasks(args.tasks)
-    if args.with_schema:
+    schema = None
+    sdl = None
+    if args.with_schema or args.recite:
         tag = args.schema_version or (
             args.version if args.version.count(".") >= 2 else f"{args.version}.0"
         )
         fetch_schema(tag, args.root)
         sdl = load_schema(tag, args.root)
         schema = build_schema(sdl)
+    if args.with_schema:
         count = write_always_read_sft(
             args.out, tasks, schema, version=args.version, sdl=sdl, mutate_prob=0.5
         )
     else:
-        count = write_sft(args.out, tasks, version=args.version)
+        count = write_sft(
+            args.out, tasks, version=args.version, schema=schema if args.recite else None
+        )
     print(f"{count} examples -> {args.out}")
     return 0

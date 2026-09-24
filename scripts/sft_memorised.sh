@@ -16,9 +16,13 @@ mkdir -p data/logs data/models
 
 PYTHON=${PYTHON:-data/envs/vllm/bin/python}
 export TOKENIZERS_PARALLELISM=false
+export HF_HUB_OFFLINE=${HF_HUB_OFFLINE:-1}
+
+DATA=${DATA:-data/sft/memorised_3.20.jsonl}
+OUT=${OUT:-data/models/memorised-3.20}
 
 exec "$PYTHON" scripts/sft_memorised.py \
-    --data data/sft/memorised_3.20.jsonl \
+    --data "$DATA" \
     --model Qwen/Qwen3-8B \
-    --out data/models/memorised-3.20 \
+    --out "$OUT" \
     "$@"

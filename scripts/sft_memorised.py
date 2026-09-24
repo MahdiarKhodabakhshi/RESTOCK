@@ -9,10 +9,12 @@ Run under Slurm (GPU watchdog kills non-Slurm GPU work):
 from __future__ import annotations
 
 import argparse
+import gc
 from pathlib import Path
 
+import torch
 from datasets import load_dataset
-from peft import LoraConfig
+from peft import LoraConfig, PeftModel
 from transformers import AutoModelForCausalLM, AutoTokenizer
 from trl import SFTConfig, SFTTrainer
 
@@ -26,10 +28,29 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--batch-size", type=int, default=2)
     parser.add_argument("--grad-accum", type=int, default=8)
     parser.add_argument("--lr", type=float, default=2e-4)
-    parser.add_argument("--max-length", type=int, default=4096)
+    parser.add_argument("--max-length", type=int, default=8192)
     parser.add_argument("--lora-r", type=int, default=16)
     parser.add_argument("--seed", type=int, default=0)
     return parser.parse_args()
+
+
+def merge_epoch_checkpoints(base: str, out: Path, tokenizer) -> None:
+    """Merge each epoch checkpoint into ``out/epoch-N/merged``."""
+    checkpoints = sorted(
+        (out / "checkpoints").glob("checkpoint-*"),
+        key=lambda path: int(path.name.split("-")[1]),
+    )
+    if not checkpoints:
+        return
+    for epoch, checkpoint in enumerate(checkpoints, start=1):
+        target = out / f"epoch-{epoch}" / "merged"
+        model = AutoModelForCausalLM.from_pretrained(
+            base, dtype="bfloat16", attn_implementation="sdpa", trust_remote_code=True
+        )
+        merged = PeftModel.from_pretrained(model, str(checkpoint)).merge_and_unload()
+        merged.save_pretrained(str(target))
+        tokenizer.save_pretrained(str(target))
+        print(f"epoch {epoch} -> {target}")
 
 
 def main() -> None:
@@ -107,6 +128,12 @@ def main() -> None:
     tokenizer.save_pretrained(str(merged_dir))
     print(f"adapter -> {adapter}")
     print(f"merged  -> {merged_dir}")
+
+    # One merged copy per epoch, so the development split can choose the epoch.
+    del trainer, model, merged
+    gc.collect()
+    torch.cuda.empty_cache()
+    merge_epoch_checkpoints(args.model, args.out, tokenizer)
 
 
 if __name__ == "__main__":
