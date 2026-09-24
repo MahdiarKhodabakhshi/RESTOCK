@@ -156,7 +156,7 @@ class Agent:
 
     name = "agent"
 
-    def __init__(self, *, max_turns: int = 8):
+    def __init__(self, *, max_turns: int = 10):
         self.max_turns = max_turns
 
     def answer(self, student: Student, tools: SchemaTools, question: str) -> str | None:

@@ -16,12 +16,15 @@ from pathlib import Path
 from random import Random
 from typing import Any
 
+from graphql import GraphQLError, parse
+
 from restock.agent.episode import UNAVAILABLE
 from restock.agent.prompt import SYSTEM, TOOL_SPECS, agent_prompt
 from restock.agent.scripted import needed_types
 from restock.agent.signal import version_signal
 from restock.agent.tools import SchemaTools
 from restock.agent.world import TRAINING, Release, World
+from restock.tasks.coordinates import used_coordinates
 from restock.tasks.task import Task
 
 MAX_CALLS = 6
@@ -70,12 +73,17 @@ def imitate_messages(
         if verdict == "Valid.":
             return None
         _read_needed(messages, tools, gold)
+        _check_or_stop(messages, tools, gold)
         messages.append({"role": "assistant", "content": gold})
         return messages
     if style == "read":
         query = gold if gold is not None else task.query
         _search(messages, tools, task)
         _read_needed(messages, tools, query)
+        if gold is not None:
+            _check_or_stop(messages, tools, gold)
+        else:
+            _stop_if_spent(messages, tools)
         messages.append({"role": "assistant", "content": gold if gold is not None else UNAVAILABLE})
         return messages
     raise ValueError(f"unknown imitation style: {style}")
@@ -150,10 +158,48 @@ def _search(messages: list[dict[str, Any]], tools: SchemaTools, task: Task) -> N
 
 
 def _read_needed(messages: list[dict[str, Any]], tools: SchemaTools, query: str) -> None:
-    for name in needed_types(tools, query):
+    for name in types_to_read(tools, query):
         if len(tools.calls) >= MAX_CALLS:
             return
         _call(messages, tools, "read_type", {"name": name})
+
+
+def types_to_read(tools: SchemaTools, query: str) -> list[str]:
+    """Types to read, including the parent of every argument the query passes.
+
+    ``needed_types`` leaves ``Query`` out. Argument names live on the parent
+    type, so a renamed argument is invisible unless that parent is read.
+    """
+    names = list(needed_types(tools, query))
+    try:
+        coordinates = used_coordinates(tools.schema, parse(query))
+    except GraphQLError:
+        return names
+    parents = []
+    for coordinate in coordinates:
+        if "(" not in coordinate:
+            continue
+        parent = coordinate.split(".", 1)[0]
+        if parent in tools.schema.type_map and parent not in parents:
+            parents.append(parent)
+    ordered = []
+    for name in [*parents, *names]:
+        if name not in ordered:
+            ordered.append(name)
+    return ordered
+
+
+def _check_or_stop(messages: list[dict[str, Any]], tools: SchemaTools, query: str) -> None:
+    if len(tools.calls) < MAX_CALLS:
+        _check(messages, tools, query)
+    else:
+        _stop_if_spent(messages, tools)
+
+
+def _stop_if_spent(messages: list[dict[str, Any]], tools: SchemaTools) -> None:
+    """Show the refusal the tools give after the last allowed call."""
+    if len(tools.calls) >= MAX_CALLS:
+        _call(messages, tools, "read_type", {"name": "Query"})
 
 
 def _call(

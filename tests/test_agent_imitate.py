@@ -2,7 +2,9 @@ from random import Random
 
 from conftest import SHOP_SDL
 
-from restock.agent.imitate import choose_style, imitate_messages, iter_imitation
+from restock.agent.imitate import choose_style, imitate_messages, iter_imitation, types_to_read
+from restock.agent.signal import version_signal
+from restock.agent.tools import SchemaTools
 from restock.agent.world import Release, mutated, unchanged
 from restock.schema.mutate import Remove, Rename
 from restock.tasks.focus import Focus
@@ -66,6 +68,7 @@ def test_read_looks_up_the_types_of_the_query_then_answers():
     names = _tool_names(messages)
     assert names[0] == "search_fields"
     assert "read_type" in names
+    assert "check" in names
     assert "code" in messages[-1]["content"]
 
 
@@ -96,6 +99,13 @@ def test_chosen_styles_fit_the_world():
     assert chosen == {"direct", "read"}
     assert {choose_style(task(), gone, rng) for _ in range(20)} <= {"unavailable", "read"}
     assert {choose_style(task(), moved, rng) for _ in range(20)} <= {"check", "read"}
+
+
+def test_reading_includes_the_parent_of_an_argument():
+    tools = SchemaTools(release().schema, version_signal("1.4.2"))
+    names = types_to_read(tools, QUERY)
+    assert "Query" in names
+    assert "Product" in names
 
 
 def test_imitation_rows_carry_the_tools_of_the_episode():
