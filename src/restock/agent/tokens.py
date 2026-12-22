@@ -49,6 +49,22 @@ def tokenizer_counter(name: str) -> TokenCounter:
     return count
 
 
+def token_id(name: str, token: str) -> int:
+    """The id of ``token`` in the tokenizer called ``name``.
+
+    Raises ``ValueError`` when the tokenizer does not write ``token`` as one token.
+    """
+    from tokenizers import Tokenizer
+
+    tokenizer = Tokenizer.from_file(str(tokenizer_file(name)))
+    if hasattr(tokenizer, "compile"):
+        tokenizer = tokenizer.compile()
+    ids = tokenizer.encode(token, add_special_tokens=False).ids
+    if len(ids) != 1:
+        raise ValueError(f"{token!r} is {len(ids)} tokens in the tokenizer {name!r}, not one")
+    return ids[0]
+
+
 def counter(name: str) -> TokenCounter:
     """The counter called ``name``: ``regex`` or anything ``tokenizer_counter`` takes."""
     return count_tokens if name == REGEX else tokenizer_counter(name)

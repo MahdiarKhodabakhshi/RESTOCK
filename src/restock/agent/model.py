@@ -3,7 +3,7 @@
 import itertools
 import re
 import threading
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -59,9 +59,12 @@ class Student:
         temperature: float | None = None,
         tools: list[dict[str, Any]] | None = None,
         messages: list[dict[str, Any]] | None = None,
+        logit_bias: Mapping[int, float] | None = None,
     ) -> dict[str, Any]:
         """Return the assistant message dict from one chat completion."""
-        return self.exchange(prompt, temperature=temperature, tools=tools, messages=messages).reply
+        return self.exchange(
+            prompt, temperature=temperature, tools=tools, messages=messages, logit_bias=logit_bias
+        ).reply
 
     def exchange(
         self,
@@ -70,8 +73,13 @@ class Student:
         temperature: float | None = None,
         tools: list[dict[str, Any]] | None = None,
         messages: list[dict[str, Any]] | None = None,
+        logit_bias: Mapping[int, float] | None = None,
     ) -> Exchange:
-        """One chat completion, with the messages sent and the token counts of the server."""
+        """One chat completion, with the messages sent and the token counts of the server.
+
+        ``logit_bias`` shifts the score of single tokens, by their ids, for this call
+        only. A large negative value keeps the model from writing a token at all.
+        """
         with self._lock:
             url = next(self._urls)
         sent = messages or [
@@ -87,6 +95,8 @@ class Student:
         }
         if tools is not None:
             body["tools"] = tools
+        if logit_bias:
+            body["logit_bias"] = {str(token): bias for token, bias in logit_bias.items()}
         try:
             response = self._post(f"{url}/chat/completions", body)
             response.raise_for_status()

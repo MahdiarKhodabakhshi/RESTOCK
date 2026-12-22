@@ -6,6 +6,7 @@ from restock.agent.tokens import (
     count_tokens,
     counter,
     hub_cache,
+    token_id,
     tokenizer_counter,
     tokenizer_file,
 )
@@ -80,3 +81,11 @@ def test_counter_by_name(tmp_path):
 
     assert counter("regex") is count_tokens
     assert counter(str(tmp_path))("type Product") == 2
+
+
+def test_the_id_of_a_token_the_tokenizer_writes_as_one(tmp_path):
+    save_tokenizer(tmp_path / "tokenizer.json")
+
+    assert token_id(str(tmp_path), "Product") == 2
+    with pytest.raises(ValueError, match="2 tokens"):
+        token_id(str(tmp_path), "type Product")

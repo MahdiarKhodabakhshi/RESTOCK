@@ -160,22 +160,38 @@ class Agent:
         self.max_turns = max_turns
 
     def answer(self, student: Student, tools: SchemaTools, question: str) -> str | None:
-        request = agent_prompt(
-            version=tools.signal.version, trained_on=tools.signal.trained_on, question=question
-        )
-        messages: list[dict[str, Any]] = [
-            {"role": "system", "content": SYSTEM},
-            {"role": "user", "content": request},
-        ]
-        for _ in range(self.max_turns):
-            message = student.complete("", tools=TOOL_SPECS, messages=messages)
-            tool_calls = message.get("tool_calls") or []
-            if not tool_calls:
-                return completion_query(message)
-            messages.append(_assistant_with_tools(message))
-            for call in tool_calls:
-                messages.append(_tool_message(tools, call))
-        return None
+        return converse(student, tools, opening(tools, question), self.max_turns)
+
+
+def opening(tools: SchemaTools, question: str) -> list[dict[str, Any]]:
+    """The conversation as an episode of the agent opens."""
+    request = agent_prompt(
+        version=tools.signal.version, trained_on=tools.signal.trained_on, question=question
+    )
+    return [
+        {"role": "system", "content": SYSTEM},
+        {"role": "user", "content": request},
+    ]
+
+
+def converse(
+    student: Student, tools: SchemaTools, messages: list[dict[str, Any]], max_turns: int
+) -> str | None:
+    """Let the model go on from ``messages`` until a reply calls no tool.
+
+    Tool calls are run and their results appended. Returns the answer of the
+    last reply, or ``None`` if the model is still calling tools after
+    ``max_turns`` replies.
+    """
+    for _ in range(max_turns):
+        message = student.complete("", tools=TOOL_SPECS, messages=messages)
+        tool_calls = message.get("tool_calls") or []
+        if not tool_calls:
+            return completion_query(message)
+        messages.append(_assistant_with_tools(message))
+        for call in tool_calls:
+            messages.append(_tool_message(tools, call))
+    return None
 
 
 def _keywords(question: str) -> list[str]:
