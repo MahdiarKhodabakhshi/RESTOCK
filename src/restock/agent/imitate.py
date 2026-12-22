@@ -1,34 +1,69 @@
 """Scripted episodes that teach the agent when and how to use the tools.
 
 A warm start has to show every behaviour the later RL run might need: answer
-from memory when the version is the one the weights know, check a query and
-repair it when the version has moved, read before answering, and say
-``UNAVAILABLE`` when the data is gone. The episodes here are those four
-scripts, written against the same prompt, tools and worlds as evaluation.
+from memory, check a query and repair it where the version has moved, read
+before writing, and say ``UNAVAILABLE`` when the data is gone. The episodes
+here are written against the same prompt, tools and worlds as evaluation.
+
+A script knows the world it is in and the model does not, so a script only does
+what its conversation justifies. It writes a new name after a tool result has
+shown that name. When a check fails it reads the types the errors point at. It
+gives a request up after it has read those types and found nothing to use
+instead. And it answers with a query only after a check has passed it.
 """
 
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Iterable, Iterator
 from dataclasses import replace
 from pathlib import Path
 from random import Random
 from typing import Any
 
-from graphql import GraphQLError, parse
+from graphql import (
+    FieldNode,
+    GraphQLSchema,
+    TypeInfo,
+    TypeInfoVisitor,
+    Visitor,
+    is_object_type,
+    is_scalar_type,
+    parse,
+    visit,
+)
 
 from restock.agent.episode import UNAVAILABLE
 from restock.agent.prompt import SYSTEM, TOOL_SPECS, agent_prompt
-from restock.agent.scripted import needed_types
 from restock.agent.signal import version_signal
-from restock.agent.tools import SchemaTools
+from restock.agent.tools import NO_CALLS_LEFT, VALID, SchemaTools
 from restock.agent.world import TRAINING, Release, World
-from restock.tasks.coordinates import used_coordinates
+from restock.schema.mutate import (
+    EnumToString,
+    Mutation,
+    Rename,
+    RenameArgument,
+    RenameEnumValue,
+    RenameInputField,
+    rename_query_fields,
+)
+from restock.tasks.check import normalise
 from restock.tasks.task import Task
 
 MAX_CALLS = 6
-STYLES = ("direct", "check", "read", "unavailable")
+READS_FIRST = 2
+"""Types the read style looks up before it writes a query.
+
+With the search before them that is three calls. The other three are the check
+of the query and, if it fails, one read and a second check.
+"""
+STYLES = ("direct", "check", "read")
+
+_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_QUOTED = re.compile(r"'([^']*)'")
+_NOT_FOUND = "Type not found"
+_WANTS_STRING = "String cannot represent a non string value"
 
 
 def imitate_messages(
@@ -38,65 +73,42 @@ def imitate_messages(
     trained_on: str,
     style: str,
 ) -> list[dict[str, Any]] | None:
-    """The conversation of one scripted episode, or ``None`` if ``style`` does not fit."""
-    tools = SchemaTools(
-        world.schema,
-        version_signal(world.version, trained_on=trained_on),
-        max_calls=MAX_CALLS,
-    )
-    gold = world.gold(task)
-    touch = world.touch(task)
-    messages: list[dict[str, Any]] = [
-        {"role": "system", "content": SYSTEM},
-        {
-            "role": "user",
-            "content": agent_prompt(
-                version=world.version, trained_on=trained_on, question=task.question
-            ),
-        },
-    ]
+    """The conversation of one scripted episode, or ``None`` if ``style`` does not fit.
+
+    ``direct`` answers from memory and fits a task the world left alone.
+    ``check`` validates the query from memory and repairs it. ``read`` searches
+    for the entry point and reads types first. Both fit any task, as long as
+    six calls are enough to reach the answer in this world.
+    """
+    script = _Script(task, world, trained_on)
     if style == "direct":
-        if touch is not None or gold is None:
-            return None
-        messages.append({"role": "assistant", "content": gold})
-        return messages
-    if style == "unavailable":
-        if touch != "removed":
-            return None
-        _check(messages, tools, task.query)
-        messages.append({"role": "assistant", "content": UNAVAILABLE})
-        return messages
-    if style == "check":
-        if touch != "changed" or gold is None:
-            return None
-        verdict = _check(messages, tools, task.query)
-        if verdict == "Valid.":
-            return None
-        _read_needed(messages, tools, gold)
-        _check_or_stop(messages, tools, gold)
-        messages.append({"role": "assistant", "content": gold})
-        return messages
-    if style == "read":
-        query = gold if gold is not None else task.query
-        _search(messages, tools, task)
-        _read_needed(messages, tools, query)
-        if gold is not None:
-            _check_or_stop(messages, tools, gold)
-        else:
-            _stop_if_spent(messages, tools)
-        messages.append({"role": "assistant", "content": gold if gold is not None else UNAVAILABLE})
-        return messages
-    raise ValueError(f"unknown imitation style: {style}")
+        answer = world.gold(task) if world.touch(task) is None else None
+    elif style == "check":
+        answer = script.settle()
+    elif style == "read":
+        script.search(entry_point(task.query))
+        for name in types_first(world.release.schema, task.query)[:READS_FIRST]:
+            script.read(name)
+        answer = script.settle()
+    else:
+        raise ValueError(f"unknown imitation style: {style}")
+    if answer is None:
+        return None
+    script.messages.append({"role": "assistant", "content": answer})
+    return script.messages
 
 
 def choose_style(task: Task, world: World, rng: Random) -> str:
-    """Pick a style that fits what ``world`` does to ``task``."""
-    touch = world.touch(task)
-    if touch == "removed":
-        return rng.choice(("unavailable", "read"))
-    if touch == "changed":
+    """Pick a style that fits what ``world`` does to ``task``.
+
+    On the version the weights know, a check has nothing to find. On a later
+    one that left the task alone, all three styles end in the same answer.
+    """
+    if world.touch(task) is not None:
         return rng.choice(("check", "read"))
-    return rng.choice(("direct", "read"))
+    if world.version == world.release.version:
+        return rng.choice(("direct", "read"))
+    return rng.choice(("direct", "check", "read"))
 
 
 def iter_imitation(
@@ -107,17 +119,27 @@ def iter_imitation(
     seed: int = 0,
     always_read: bool = False,
 ) -> Iterator[dict]:
-    """One scripted episode per task, on a draw from the training worlds."""
+    """One scripted episode per task, on a draw from the training worlds.
+
+    A task is left out when no style reaches its answer within six calls in
+    the world that was drawn for it.
+    """
     rng = Random(seed)
     # More later versions than the RL mix: the warm start has to see tool use often.
     drift = replace(TRAINING, changed=0.75)
     for task in tasks:
         world = drift.sample(release, task, Random(rng.randrange(2**31)))
-        style = "read" if always_read else choose_style(task, world, rng)
-        messages = imitate_messages(task, world, trained_on=trained_on, style=style)
-        if messages is None:
-            style = "read"
+        if always_read:
+            styles = ("read",)
+        else:
+            first = choose_style(task, world, rng)
+            styles = (first, *(style for style in ("read", "check") if style != first))
+        for style in styles:
             messages = imitate_messages(task, world, trained_on=trained_on, style=style)
+            if messages is not None:
+                break
+        else:
+            continue
         yield {
             "messages": messages,
             "tools": TOOL_SPECS,
@@ -147,100 +169,194 @@ def write_imitation(
     return count
 
 
-def _check(messages: list[dict[str, Any]], tools: SchemaTools, query: str) -> str:
-    return _call(messages, tools, "check", {"query": query})
+def entry_point(query: str) -> str:
+    """The first field a query asks the API for, which is what a reader searches for."""
+    for selection in parse(query).definitions[0].selection_set.selections:
+        if isinstance(selection, FieldNode):
+            return selection.name.value
+    return ""
 
 
-def _search(messages: list[dict[str, Any]], tools: SchemaTools, task: Task) -> None:
-    text = _search_text(task)
-    if text and len(tools.calls) < MAX_CALLS:
-        _call(messages, tools, "search_fields", {"text": text})
+def types_first(schema: GraphQLSchema, query: str) -> list[str]:
+    """The object types a query selects fields from, in the order it reaches them.
 
-
-def _read_needed(messages: list[dict[str, Any]], tools: SchemaTools, query: str) -> None:
-    for name in types_to_read(tools, query):
-        if len(tools.calls) >= MAX_CALLS:
-            return
-        _call(messages, tools, "read_type", {"name": name})
-
-
-def types_to_read(tools: SchemaTools, query: str) -> list[str]:
-    """Types to read, including the parent of every argument the query passes.
-
-    ``needed_types`` leaves ``Query`` out. Argument names live on the parent
-    type, so a renamed argument is invisible unless that parent is read.
+    The root type and the types that only page a list are left out. The root
+    lists every entry point of the API and is several times larger than any
+    other type, and a connection or an edge says nothing about the data.
     """
-    names = list(needed_types(tools, query))
-    try:
-        coordinates = used_coordinates(tools.schema, parse(query))
-    except GraphQLError:
+    type_info = TypeInfo(schema)
+    root = schema.query_type.name if schema.query_type else "Query"
+    names: list[str] = []
+
+    class Collect(Visitor):
+        def enter_field(self, node: FieldNode, *_):
+            parent = type_info.get_parent_type()
+            if parent is None or parent.name == root or parent.name in names:
+                return
+            if is_object_type(parent) and not _pages(parent):
+                names.append(parent.name)
+
+    visit(parse(query), TypeInfoVisitor(type_info, Collect()))
+    return names
+
+
+def _pages(type_: Any) -> bool:
+    """A connection or an edge: the types a paged list is wrapped in."""
+    fields = type_.fields
+    return ("edges" in fields and "pageInfo" in fields) or ("node" in fields and "cursor" in fields)
+
+
+class _Script:
+    """A scripted episode while it is written: the conversation and what the tools have shown."""
+
+    def __init__(self, task: Task, world: World, trained_on: str):
+        self.task = task
+        self.world = world
+        self.tools = SchemaTools(
+            world.schema,
+            version_signal(world.version, trained_on=trained_on),
+            max_calls=MAX_CALLS,
+        )
+        self.messages: list[dict[str, Any]] = [
+            {"role": "system", "content": SYSTEM},
+            {
+                "role": "user",
+                "content": agent_prompt(
+                    version=world.version, trained_on=trained_on, question=task.question
+                ),
+            },
+        ]
+        self.read_types: dict[str, set[str]] = {}
+        """The names in the definition of every type that was read."""
+        self.found: dict[str, set[str]] = {}
+        """The fields a search listed, by type."""
+        self.hinted: set[str] = set()
+        """The names the errors of a check put in quotes, suggestions included."""
+        self.gone = False
+        """A type the query relies on does not exist on this version."""
+        self.wants_string = False
+        """A check said that a value has to be a string."""
+
+    # -- the tools ---------------------------------------------------------------------
+
+    def search(self, text: str) -> str | None:
+        result = self._call("search_fields", {"text": text})
+        for line in (result or "").splitlines():
+            coordinate = line.split(":", 1)[0]
+            if "." in coordinate:
+                type_name, field = coordinate.split(".", 1)
+                self.found.setdefault(type_name, set()).add(field)
+        return result
+
+    def read(self, name: str) -> str | None:
+        result = self._call("read_type", {"name": name})
+        if result is None:
+            return None
+        if result.startswith(_NOT_FOUND):
+            self.gone = True
+            self.read_types[name] = set()
+        else:
+            self.read_types[name] = set(_NAME.findall(result))
+        return result
+
+    def check(self, query: str) -> str | None:
+        result = self._call("check", {"query": query})
+        if result is None:
+            return None
+        for quoted in _QUOTED.findall(result):
+            self.hinted.update(_NAME.findall(quoted))
+        if _WANTS_STRING in result:
+            self.wants_string = True
+        return result
+
+    def _call(self, name: str, arguments: dict[str, str]) -> str | None:
+        """Make a call and return what it gave, or ``None`` when no call is left."""
+        if len(self.tools.calls) >= MAX_CALLS:
+            return None
+        call_id = f"call_{len(self.tools.calls) + 1}"
+        self.messages.append(
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": call_id,
+                        "type": "function",
+                        "function": {"name": name, "arguments": json.dumps(arguments)},
+                    }
+                ],
+            }
+        )
+        if name == "check":
+            result = self.tools.check(arguments["query"])
+        elif name == "read_type":
+            result = self.tools.read_type(arguments["name"])
+        else:
+            result = self.tools.search_fields(arguments["text"])
+        assert result.text != NO_CALLS_LEFT
+        self.messages.append(
+            {
+                "role": "tool",
+                "tool_call_id": call_id,
+                "name": name,
+                "content": result.text,
+            }
+        )
+        return result.text
+
+    # -- what the conversation justifies -----------------------------------------------
+
+    def shown(self, mutation: Mutation) -> bool:
+        """Whether a tool result has shown what ``mutation`` makes a query write."""
+        if isinstance(mutation, EnumToString):
+            return self.wants_string
+        if not isinstance(mutation, Rename | RenameArgument | RenameInputField | RenameEnumValue):
+            return False
+        owner = mutation.type_name
+        if mutation.new_name in self.hinted or mutation.new_name in self.read_types.get(owner, ()):
+            return True
+        return isinstance(mutation, Rename) and mutation.new_name in self.found.get(owner, ())
+
+    def draft(self) -> str:
+        """The query from memory, with every change the tools have shown so far."""
+        shown = [mutation for mutation in self.world.mutations if self.shown(mutation)]
+        return rename_query_fields(self.task.query, self.world.release.schema, shown)
+
+    def named(self, verdict: str) -> list[str]:
+        """The types the errors of a check point at, in the order they mention them."""
+        names: list[str] = []
+        for quoted in _QUOTED.findall(verdict):
+            for name in _NAME.findall(quoted):
+                type_ = self.world.schema.type_map.get(name)
+                if type_ is None or is_scalar_type(type_) or name.startswith("__"):
+                    continue
+                if name not in names:
+                    names.append(name)
         return names
-    parents = []
-    for coordinate in coordinates:
-        if "(" not in coordinate:
-            continue
-        parent = coordinate.split(".", 1)[0]
-        if parent in tools.schema.type_map and parent not in parents:
-            parents.append(parent)
-    ordered = []
-    for name in [*parents, *names]:
-        if name not in ordered:
-            ordered.append(name)
-    return ordered
 
+    def settle(self) -> str | None:
+        """Check the query, repair it from what the tools show, and return the answer.
 
-def _check_or_stop(messages: list[dict[str, Any]], tools: SchemaTools, query: str) -> None:
-    if len(tools.calls) < MAX_CALLS:
-        _check(messages, tools, query)
-    else:
-        _stop_if_spent(messages, tools)
-
-
-def _stop_if_spent(messages: list[dict[str, Any]], tools: SchemaTools) -> None:
-    """Show the refusal the tools give after the last allowed call."""
-    if len(tools.calls) >= MAX_CALLS:
-        _call(messages, tools, "read_type", {"name": "Query"})
-
-
-def _call(
-    messages: list[dict[str, Any]], tools: SchemaTools, name: str, arguments: dict[str, str]
-) -> str:
-    call_id = f"call_{len(tools.calls) + 1}"
-    messages.append(
-        {
-            "role": "assistant",
-            "content": "",
-            "tool_calls": [
-                {
-                    "id": call_id,
-                    "type": "function",
-                    "function": {"name": name, "arguments": json.dumps(arguments)},
-                }
-            ],
-        }
-    )
-    if name == "check":
-        result = tools.check(arguments["query"])
-    elif name == "read_type":
-        result = tools.read_type(arguments["name"])
-    else:
-        result = tools.search_fields(arguments["text"])
-    messages.append(
-        {
-            "role": "tool",
-            "tool_call_id": call_id,
-            "name": name,
-            "content": result.text,
-        }
-    )
-    return result.text
-
-
-def _search_text(task: Task) -> str:
-    for coordinate in task.coordinates:
-        if "." not in coordinate or "(" in coordinate:
-            continue
-        field = coordinate.split(".", 1)[1]
-        if field not in {"id", "edges", "node", "cursor", "pageInfo"}:
-            return field
-    return "product"
+        ``None`` when six calls do not get there.
+        """
+        gold = self.world.gold(self.task)
+        draft = self.draft()
+        verdict = self.check(draft)
+        while verdict is not None:
+            if verdict == VALID:
+                same = gold is not None and normalise(draft) == normalise(gold)
+                return draft if same else None
+            repaired = self.draft()
+            if repaired != draft:
+                draft = repaired
+                verdict = self.check(draft)
+                continue
+            unread = [name for name in self.named(verdict) if name not in self.read_types]
+            if self.gone or not unread:
+                # What the query needs is not on this version: a type it uses is missing,
+                # or every type the errors point at has been read and offers no other name.
+                return UNAVAILABLE if gold is None else None
+            for name in unread:
+                if self.read(name) is None:
+                    return None
+        return None
