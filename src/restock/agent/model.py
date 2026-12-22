@@ -39,6 +39,7 @@ class Student:
         temperature: float = 0.0,
         max_tokens: int = 2048,
         timeout: float = 600,
+        retries: int = 2,
         transport: httpx.BaseTransport | None = None,
     ):
         if not urls:
@@ -46,6 +47,7 @@ class Student:
         self.model = model
         self.temperature = temperature
         self.max_tokens = max_tokens
+        self.retries = retries
         self._http = httpx.Client(timeout=timeout, transport=transport)
         self._urls = itertools.cycle(url.rstrip("/") for url in urls)
         self._lock = threading.Lock()
@@ -86,7 +88,7 @@ class Student:
         if tools is not None:
             body["tools"] = tools
         try:
-            response = self._http.post(f"{url}/chat/completions", json=body)
+            response = self._post(f"{url}/chat/completions", body)
             response.raise_for_status()
             payload = response.json()
             message = payload["choices"][0]["message"]
@@ -100,6 +102,20 @@ class Student:
             prompt_tokens=usage.get("prompt_tokens") or 0,
             completion_tokens=usage.get("completion_tokens") or 0,
         )
+
+    def _post(self, url: str, body: dict[str, Any]) -> httpx.Response:
+        """Send a request, and send it again if the connection is dropped unanswered.
+
+        A server closes connections that have been idle for a while. A request
+        that goes out on one at that moment gets no response at all, and an
+        episode would be scored as wrong for it.
+        """
+        for _ in range(self.retries):
+            try:
+                return self._http.post(url, json=body)
+            except httpx.RemoteProtocolError:
+                continue
+        return self._http.post(url, json=body)
 
     def close(self) -> None:
         self._http.close()
