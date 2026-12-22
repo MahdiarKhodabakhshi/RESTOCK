@@ -15,10 +15,18 @@ from restock.agent.imitate import write_imitation
 from restock.agent.model import Student
 from restock.agent.policies import Agent, AlwaysRead, MemorisedOnly
 from restock.agent.report import compare, summarise
+from restock.agent.rules import (
+    TOOL_CALL,
+    NeverRead,
+    ReadIfTouched,
+    ReadOnNewVersion,
+    RetryOnRejection,
+    without_tools,
+)
 from restock.agent.runs import Run, file_hash, read_run, write_run
 from restock.agent.scripted import Oracle
 from restock.agent.sft import write_always_read_sft, write_sft
-from restock.agent.tokens import REGEX, counter
+from restock.agent.tokens import REGEX, counter, token_id
 from restock.agent.world import (
     TEST_SETS,
     TRAINING,
@@ -39,6 +47,13 @@ POLICIES = {
     "always_read": AlwaysRead,
     "memorised": MemorisedOnly,
 }
+# The agent's model with the decision when to use the tools made by a rule.
+RULES = {
+    "never_read": NeverRead,
+    "new_version": ReadOnNewVersion,
+    "retry": RetryOnRejection,
+    "touched": ReadIfTouched,
+}
 SCRIPTED = ("oracle",)
 TRAINING_SET = "training"
 # These baselines are given the list of breaking changes since the version they were
@@ -50,7 +65,10 @@ def add_commands(commands: argparse._SubParsersAction) -> None:
     eval_cmd = commands.add_parser("eval", help="score a baseline on a task set")
     eval_cmd.add_argument("tasks", type=Path, help="JSONL task file")
     eval_cmd.add_argument(
-        "--policy", choices=sorted([*POLICIES, *SCRIPTED]), required=True, help="policy to run"
+        "--policy",
+        choices=sorted([*POLICIES, *RULES, *SCRIPTED]),
+        required=True,
+        help="policy to run",
     )
     eval_cmd.add_argument("--release", required=True, help="running Saleor release, e.g. 3.20")
     eval_cmd.add_argument("--trained-on", default=None, help="release the weights memorised")
@@ -87,7 +105,8 @@ def add_commands(commands: argparse._SubParsersAction) -> None:
     eval_cmd.add_argument(
         "--tokenizer",
         default="Qwen/Qwen3-8B",
-        help=f"tokenizer that counts what was read: a model id, a path, or {REGEX!r}",
+        help=f"tokenizer that counts what was read: a model id, a path, or {REGEX!r}. "
+        "The rules take the token that opens a tool call from it",
     )
     eval_cmd.set_defaults(run=_eval)
 
@@ -169,13 +188,20 @@ def _eval(args: argparse.Namespace) -> int:
             return world(task.id).gold(task)
         return reference_query(task, args.release, base=args.base)
 
+    def touched(question: str) -> bool:
+        task = by_question[question]
+        if simulated:
+            return world(task.id).touch(task) is not None
+        later = task.later.get(args.release)
+        return args.release != args.base and later is not None and later.status != "same"
+
     if args.policy in SCRIPTED:
         policy = Oracle(gold)
         args.model = "scripted"
         # A scripted policy never calls the model.
         student = Student(["http://unused.invalid/v1"], args.model)
     elif args.student:
-        policy = POLICIES[args.policy]()
+        policy = _policy(args, touched)
         student = Student(args.student, args.model)
     else:
         raise SystemExit(f"--student is required for the {args.policy} policy")
@@ -222,6 +248,19 @@ def _eval(args: argparse.Namespace) -> int:
     print("\n".join(summarise(run)))
     print(f"\n{len(episodes)} episodes -> {out}")
     return 0
+
+
+def _policy(args: argparse.Namespace, touched):
+    """The policy named on the command line."""
+    if args.policy not in RULES:
+        return POLICIES[args.policy]()
+    try:
+        no_tools = without_tools(token_id(args.tokenizer, TOOL_CALL))
+    except (FileNotFoundError, ValueError) as error:
+        raise SystemExit(f"a rule needs the tokenizer of the student: {error}") from error
+    if args.policy == "touched":
+        return ReadIfTouched(no_tools, touched)
+    return RULES[args.policy](no_tools)
 
 
 def _report(args: argparse.Namespace) -> int:

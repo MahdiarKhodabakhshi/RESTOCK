@@ -50,6 +50,8 @@ recorded episodes. The scripts that train the baselines are under `scripts/`.
 | `restock.agent.world` | The API of an episode: a real release, or a simulated later version drawn from the release history |
 | `restock.agent.tokens` | Counts what was read with the student's tokenizer |
 | `restock.agent.scripted` | Oracle reader: reads exactly the types the reference query uses |
+| `restock.agent.rules` | Rules that decide by hand when the agent uses its tools |
+| `restock.agent.imitate` | Scripted episodes that teach the agent to check, read and repair |
 | `restock.agent.training` | The episode as a GRPO trainer drives it |
 | `restock.agent.evaluate` | Runs a policy over a task file, several episodes at once |
 | `restock.agent.runs` | Keeps every episode of a run: conversation, tool calls, answer, score |
@@ -256,6 +258,26 @@ uv run restock eval data/tasks/dev.jsonl --policy oracle --release 3.20 --simula
 
 `--simulate` takes `quiet`, `few` or `burst` for the held-out simulated test,
 or `training` for a draw from the versions used in training.
+
+The model of the `agent` policy can also be run with the decision when to use
+the tools made by a rule. What to search for, what to read and what to write
+stay with the model:
+
+| Policy | When the model uses the tools |
+| --- | --- |
+| `never_read` | Never. Every answer is from memory |
+| `new_version` | On every version other than the one the model knows |
+| `retry` | After `check` has rejected the query it wrote from memory. The rule makes that check, and it is charged |
+| `touched` | When the version changed or removed something the request needs. The rule is told, which no policy can know in advance |
+
+```bash
+uv run restock eval data/tasks/dev.jsonl --policy retry --release 3.20 --trained-on 3.20 \
+  --student http://127.0.0.1:8200/v1 --simulate few
+```
+
+Where a rule wants an answer from memory, the model gets the same prompt and
+tools as in any episode and is kept from writing the token that opens a tool
+call. The id of that token is taken from `--tokenizer`.
 
 An answer is correct when the query returns the reference response, or the same
 values under other keys. Response keys are chosen by the query and not by the
